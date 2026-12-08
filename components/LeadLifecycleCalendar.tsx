@@ -24,6 +24,7 @@ type Status = 'green' | 'yellow' | 'late' | 'red' | 'pending';
 interface Call {
   id: string; at: string; day: number; minute: number;
   phone: string; dial: string | null; name: string; unit: string | null;
+  appfolio: { url: string; label: string } | null; // guest card (prospects) / occupancy (residents)
   category: Category; source: string; property: string | null; line: string | null;
   outcome: string; duration_seconds: number | null; agent: string | null;
   status: Status;
@@ -90,6 +91,18 @@ function CallButton({ number, className = '', label }: { number: string | null; 
       className={`inline-flex items-center justify-center gap-1 rounded bg-white/15 hover:bg-white/30 cursor-pointer ${className}`}>
       📞{label && <span>{label}</span>}
     </span>
+  );
+}
+
+/** Small "open in AppFolio" link that doesn't trigger the card's own click. */
+function AppFolioLink({ link, className = '', label }: { link: Call['appfolio']; className?: string; label?: string }) {
+  if (!link) return null;
+  return (
+    <a href={link.url} target="_blank" rel="noopener noreferrer" title={`Open ${link.label.toLowerCase()} in AppFolio`}
+      onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}
+      className={`inline-flex items-center justify-center gap-1 rounded bg-white/15 hover:bg-white/30 ${className}`}>
+      AF↗{label && <span>{label}</span>}
+    </a>
   );
 }
 
@@ -294,7 +307,8 @@ export default function LeadLifecycleCalendar() {
                           <span className="truncate">{call.name}{call.unit ? ` · ${call.unit}` : ''}</span>
                           {call.has_transcript && <span className="shrink-0 text-[9px] opacity-70" title="Transcript available">📝</span>}
                           {call.group_size > 1 && <span className="ml-auto shrink-0 px-1 rounded bg-white/15 text-[9px]" title={`${call.group_size} calls within an hour — counted once`}>×{call.group_size}</span>}
-                          <CallButton number={call.dial} className={`${call.group_size > 1 ? '' : 'ml-auto'} shrink-0 px-1 text-[10px]`} />
+                          <AppFolioLink link={call.appfolio} className={`${call.group_size > 1 ? '' : 'ml-auto'} shrink-0 px-1 text-[9px]`} />
+                          <CallButton number={call.dial} className={`${call.group_size > 1 || call.appfolio ? '' : 'ml-auto'} shrink-0 px-1 text-[10px]`} />
                         </div>
                         <div className="text-[11px] leading-tight opacity-80 truncate">
                           {call.reached ? reachedText(call)
@@ -340,6 +354,7 @@ export default function LeadLifecycleCalendar() {
                     <span className={`px-1 rounded text-[9px] ${CATEGORY[first.category].chip}`}>{CATEGORY[first.category].label}</span>
                     <span className="text-xs text-slate-100 truncate">{first.name}{first.unit ? ` · ${first.unit}` : ''}</span>
                     <span className={`ml-auto shrink-0 font-mono text-xs tabular-nums ${over ? 'text-rose-300' : 'text-amber-200'}`}>{t.text}</span>
+                    <AppFolioLink link={first.appfolio} className="shrink-0 px-1.5 py-0.5 text-[10px]" />
                     <CallButton number={first.dial} className="shrink-0 px-1.5 py-0.5 text-[11px]" />
                   </div>
                   <div className="mt-0.5 text-[10px] text-slate-400 truncate">
@@ -364,7 +379,10 @@ export default function LeadLifecycleCalendar() {
               <div>
                 <div className="text-base font-semibold text-slate-100">{selected.name}</div>
                 <div className="text-xs text-slate-400">{selected.phone}</div>
-                <CallButton number={selected.dial} label="Call back in JustCall" className="mt-2 px-2.5 py-1 text-xs text-slate-100 bg-emerald-500/25 hover:bg-emerald-500/40" />
+                <div className="mt-2 flex flex-wrap gap-2">
+                  <CallButton number={selected.dial} label="Call back in JustCall" className="px-2.5 py-1 text-xs text-slate-100 bg-emerald-500/25 hover:bg-emerald-500/40" />
+                  <AppFolioLink link={selected.appfolio} label={selected.appfolio ? `Open ${selected.appfolio.label.toLowerCase()}` : ''} className="px-2.5 py-1 text-xs text-slate-100 bg-sky-500/25 hover:bg-sky-500/40" />
+                </div>
               </div>
               <button onClick={() => setSelected(null)} className="text-slate-400 hover:text-slate-100 text-lg leading-none" aria-label="Close">×</button>
             </div>

@@ -33,6 +33,7 @@ import { businessMinutesBetween, ctParts, ctToUtc, isWorkday, WORKDAY_END_MIN } 
 export const dynamic = 'force-dynamic';
 
 const SLA_MIN = 10;
+const APPFOLIO_BASE = 'https://appreciateinc.appfolio.com';
 const DEFAULT_DAYS = 5; // trailing window shown on the calendar
 const MISSED = new Set(['missed', 'voicemail', 'abandoned']);
 
@@ -106,7 +107,7 @@ export async function GET(request: NextRequest) {
   type Contact = { at: string; agent: string | null; via: 'their call' | 'text' };
   const otherContact = new Map<string, Contact[]>();
   const addContact = (p: string, c: Contact) => { if (!otherContact.has(p)) otherContact.set(p, []); otherContact.get(p)!.push(c); };
-  const contacts = new Map<string, { source: string; first_name: string; company: string | null }>();
+  const contacts = new Map<string, { source: string; source_id: string; first_name: string; company: string | null }>();
   for (let i = 0; i < phones.length; i += 150) {
     const chunk = phones.slice(i, i + 150);
     const [out, con, ans, txt] = await Promise.all([
@@ -114,7 +115,7 @@ export async function GET(request: NextRequest) {
         .eq('direction', 'Outgoing').neq('call_type', 'failed').in('contact_number_norm', chunk)
         .gte('call_at', startUtc.toISOString()).lt('call_at', callbackHorizon.toISOString())
         .order('call_at', { ascending: true })),
-      supabase.from('justcall_contact_sync').select('phone_norm, source, first_name, company').in('phone_norm', chunk),
+      supabase.from('justcall_contact_sync').select('phone_norm, source, source_id, first_name, company').in('phone_norm', chunk),
       fetchAllRows<CallRow>(() => supabase.from('justcall_calls').select(cols)
         .eq('direction', 'Incoming').eq('call_type', 'answered').in('contact_number_norm', chunk)
         .gte('call_at', startUtc.toISOString()).lt('call_at', callbackHorizon.toISOString())
@@ -140,6 +141,29 @@ export async function GET(request: NextRequest) {
 
   for (const list of otherContact.values()) list.sort((a, b) => a.at.localeCompare(b.at));
   const contactAfter = (phone: string | null, at: Date) => (phone && otherContact.get(phone)?.find((c) => new Date(c.at) > at)) || null;
+
+  // AppFolio links: prospects → their guest card, residents → their occupancy page.
+  const guestCardUuid = new Map<string, string>(); // leasing_reports.id → guest_card_uuid
+  const occupancyId = new Map<string, string>();   // tenant_id → occupancy_id
+  if (!trend) {
+    const all = [...contacts.values()];
+    const prospectIds = all.filter((c) => c.source === 'prospect').map((c) => c.source_id);
+    const tenantIds = all.filter((c) => c.source === 'tenant' || c.source === 'former_tenant').map((c) => Number(c.source_id)).filter(Number.isFinite);
+    for (let i = 0; i < prospectIds.length; i += 200) {
+      const { data: lr } = await supabase.from('leasing_reports').select('id, guest_card_uuid').in('id', prospectIds.slice(i, i + 200));
+      for (const r of (lr || []) as any[]) if (r.guest_card_uuid) guestCardUuid.set(r.id, r.guest_card_uuid);
+    }
+    for (let i = 0; i < tenantIds.length; i += 200) {
+      const { data: td } = await supabase.from('af_tenant_directory').select('tenant_id, occupancy_id').in('tenant_id', tenantIds.slice(i, i + 200));
+      for (const r of (td || []) as any[]) if (r.occupancy_id) occupancyId.set(String(r.tenant_id), String(r.occupancy_id));
+    }
+  }
+  const appfolioLink = (c: { source: string; source_id: string } | undefined) => {
+    if (!c) return null;
+    if (c.source === 'prospect' && guestCardUuid.has(c.source_id)) return { url: `${APPFOLIO_BASE}/crm/leasing/prospects/${guestCardUuid.get(c.source_id)}`, label: 'Guest card' };
+    if ((c.source === 'tenant' || c.source === 'former_tenant') && occupancyId.has(c.source_id)) return { url: `${APPFOLIO_BASE}/occupancies/${occupancyId.get(c.source_id)}`, label: 'Tenant' };
+    return null;
+  };
 
   const outByPhone = new Map<string, CallRow[]>();
   for (const o of outgoing) {
@@ -196,6 +220,7 @@ export async function GET(request: NextRequest) {
       category,
       source,                      // tenant | prospect | new_leasing_caller | former_tenant | vendor | unknown
       property,
+      appfolio: appfolioLink(contact),
       line: c.justcall_line_name,
       outcome: MISSED.has(c.call_type) ? c.call_type : answered ? 'answered' : c.call_type,
       duration_seconds: c.duration_seconds,
