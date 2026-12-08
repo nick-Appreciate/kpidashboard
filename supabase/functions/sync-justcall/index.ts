@@ -134,8 +134,10 @@ Deno.serve(async (req: Request) => {
       .toISOString().slice(0, 19).replace('T', ' '); // "yyyy-mm-dd hh:mm:ss"
 
     // Page through results until a short page signals the end.
+    // JustCall v2.1 pagination is 0-indexed — starting at 1 skipped the
+    // newest 100 calls on every run (they only landed ~a day later).
     const all: any[] = [];
-    for (let page = 1; page <= 50; page++) {
+    for (let page = 0; page < 50; page++) {
       const rows = await fetchCallsPage(fromDatetime, page);
       all.push(...rows);
       if (rows.length < 100) break;

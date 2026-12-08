@@ -11,7 +11,7 @@
  * Workday minutes = Mon–Fri 9:15 AM–5:00 PM CT (shaded on the grid).
  */
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import useSWR from 'swr';
 import { fetcher } from '../lib/swr';
 
@@ -27,9 +27,10 @@ interface Call {
   callback: { at: string; agent: string | null; business_minutes: number; outcome: string } | null;
   waiting_minutes: number | null;
 }
-interface Resp { week_start: string; sla_minutes: number; workday: string; calls: Call[]; properties: string[] }
+interface Resp { week_start: string; sla_minutes: number; workday: string; calls: Call[]; properties: string[]; lines: string[] }
 
-const HOUR_PX = 88;
+const HOUR_PX = 88;        // an hour that has calls
+const EMPTY_HOUR_PX = 22;  // an hour with no calls this week (kept, but compressed)
 const CARD_PX = 46;
 const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
@@ -45,7 +46,7 @@ const CATEGORY: Record<Category, { label: string; chip: string }> = {
   other:    { label: 'Other',    chip: 'bg-slate-500/25 text-slate-300' },
 };
 const SOURCE_LABEL: Record<string, string> = {
-  tenant: 'Current resident', prospect: 'Prospect', former_tenant: 'Former resident', vendor: 'Vendor', unknown: 'Unknown number',
+  tenant: 'Current resident', prospect: 'Prospect', new_leasing_caller: 'New caller on Leasing line (no guest card yet)', former_tenant: 'Former resident', vendor: 'Vendor', unknown: 'Unknown number',
 };
 
 function addDays(iso: string, n: number) {
@@ -60,7 +61,7 @@ const firstName = (n: string | null) => (n || '').split(' ')[0] || '—';
 const mins = (n: number) => (n < 60 ? `${n} min` : `${Math.floor(n / 60)}h ${n % 60}m`);
 
 /** Side-by-side lanes for cards that overlap vertically within one day. */
-function layoutDay(calls: Call[]) {
+function layoutDay(calls: Call[], y: (minute: number) => number) {
   const sorted = [...calls].sort((a, b) => a.minute - b.minute);
   const placed: { call: Call; top: number; lane: number; lanes: number }[] = [];
   let cluster: typeof placed = [];
@@ -68,7 +69,7 @@ function layoutDay(calls: Call[]) {
   const laneEnds: number[] = [];
   const flush = () => { const n = Math.max(1, ...cluster.map((p) => p.lane + 1)); cluster.forEach((p) => (p.lanes = n)); cluster = []; laneEnds.length = 0; };
   for (const call of sorted) {
-    const top = (call.minute / 60) * HOUR_PX;
+    const top = y(call.minute);
     if (top >= clusterEnd) flush();
     let lane = laneEnds.findIndex((end) => end <= top);
     if (lane === -1) { lane = laneEnds.length; laneEnds.push(0); }
@@ -85,6 +86,7 @@ export default function LeadLifecycleCalendar() {
   const [week, setWeek] = useState<string | null>(null); // null = this week
   const [category, setCategory] = useState<'all' | Category>('all');
   const [property, setProperty] = useState('all');
+  const [line, setLine] = useState('all');
   const [statusFilter, setStatusFilter] = useState<'all' | Status>('all');
   const [selected, setSelected] = useState<Call | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -92,17 +94,15 @@ export default function LeadLifecycleCalendar() {
   const { data, error, isLoading } = useSWR<Resp>(`/api/admin/lead-lifecycle${week ? `?week=${week}` : ''}`, fetcher, { refreshInterval: 60_000 });
   const weekStart = data?.week_start ?? week;
 
-  // Open scrolled to the start of the workday.
-  useEffect(() => { if (scrollRef.current) scrollRef.current.scrollTop = 8 * HOUR_PX; }, [data?.week_start]);
 
   const scoped = useMemo(() => (data?.calls || []).filter((c) =>
-    (property === 'all' || c.property === property) && (category === 'all' || c.category === category)), [data, property, category]);
+    (property === 'all' || c.property === property) && (line === 'all' || c.line === line) && (category === 'all' || c.category === category)), [data, property, line, category]);
   const visible = useMemo(() => scoped.filter((c) => statusFilter === 'all' || c.status === statusFilter), [scoped, statusFilter]);
 
   const catCounts = useMemo(() => {
-    const base = (data?.calls || []).filter((c) => property === 'all' || c.property === property);
+    const base = (data?.calls || []).filter((c) => (property === 'all' || c.property === property) && (line === 'all' || c.line === line));
     return { all: base.length, resident: base.filter((c) => c.category === 'resident').length, prospect: base.filter((c) => c.category === 'prospect').length, other: base.filter((c) => c.category === 'other').length };
-  }, [data, property]);
+  }, [data, property, line]);
   const statusCounts = useMemo(() => {
     const out: Record<Status, number> = { green: 0, yellow: 0, red: 0, pending: 0 };
     scoped.forEach((c) => out[c.status]++);
@@ -111,7 +111,15 @@ export default function LeadLifecycleCalendar() {
   const responded = statusCounts.green + statusCounts.yellow;
   const scoredTotal = responded + statusCounts.red;
 
-  const byDay = useMemo(() => DAYS.map((_, i) => layoutDay(visible.filter((c) => c.day === i))), [visible]);
+  // Every hour stays on the grid; hours with no visible calls this week are compressed
+  // so after-hours and weekend calls are on screen without scrolling.
+  const hourPx = useMemo(() => {
+    const busy = new Set(visible.map((c) => Math.floor(c.minute / 60)));
+    return Array.from({ length: 24 }, (_, h) => (busy.has(h) || (h >= 9 && h < 17) ? HOUR_PX : EMPTY_HOUR_PX));
+  }, [visible]);
+  const hourTop = useMemo(() => { const t = [0]; hourPx.forEach((px) => t.push(t[t.length - 1] + px)); return t; }, [hourPx]);
+  const y = (minute: number) => { const h = Math.min(23, Math.floor(minute / 60)); return hourTop[h] + ((minute - h * 60) / 60) * hourPx[h]; };
+  const byDay = useMemo(() => DAYS.map((_, i) => layoutDay(visible.filter((c) => c.day === i), y)), [visible, hourTop]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const today = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Chicago' });
   const nowMin = (() => { const p = new Date().toLocaleTimeString('en-GB', { timeZone: 'America/Chicago', hour12: false }).split(':'); return +p[0] * 60 + +p[1]; })();
@@ -130,6 +138,10 @@ export default function LeadLifecycleCalendar() {
           <button onClick={() => weekStart && setWeek(addDays(weekStart, 7))} className="px-2 py-1 rounded text-xs text-slate-300 hover:bg-white/10" aria-label="Next week">›</button>
           {weekStart && <span className="ml-1 text-xs text-slate-400">{new Date(`${weekStart}T12:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} – {new Date(`${addDays(weekStart, 6)}T12:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}</span>}
         </div>
+        <select value={line} onChange={(e) => setLine(e.target.value)} className="dark-select px-2.5 py-1.5 text-xs" aria-label="Phone line">
+          <option value="all">All lines</option>
+          {(data?.lines || []).map((l) => <option key={l} value={l}>{l}</option>)}
+        </select>
         <select value={property} onChange={(e) => setProperty(e.target.value)} className="dark-select px-2.5 py-1.5 text-xs" aria-label="Property">
           <option value="all">All properties</option>
           {(data?.properties || []).map((p) => <option key={p} value={p}>{p}</option>)}
@@ -181,11 +193,11 @@ export default function LeadLifecycleCalendar() {
             })}
           </div>
 
-          <div className="grid grid-cols-[56px_repeat(7,minmax(0,1fr))] relative" style={{ height: 24 * HOUR_PX }}>
+          <div className="grid grid-cols-[56px_repeat(7,minmax(0,1fr))] relative" style={{ height: hourTop[24] }}>
             {/* Hour labels */}
             <div className="relative">
               {Array.from({ length: 24 }, (_, h) => (
-                <div key={h} className="absolute right-2 text-[10px] text-slate-500 -translate-y-1/2" style={{ top: h * HOUR_PX }}>{h ? fmtHour(h) : ''}</div>
+                <div key={h} className={`absolute right-2 text-[10px] -translate-y-1/2 ${hourPx[h] === HOUR_PX ? 'text-slate-500' : 'text-slate-600'}`} style={{ top: hourTop[h] }}>{h ? fmtHour(h) : ''}</div>
               ))}
             </div>
             {DAYS.map((d, i) => {
@@ -194,11 +206,11 @@ export default function LeadLifecycleCalendar() {
               return (
                 <div key={d} className="relative border-l border-[var(--glass-border)]">
                   {/* hour lines */}
-                  {Array.from({ length: 24 }, (_, h) => <div key={h} className="absolute inset-x-0 border-t border-white/5" style={{ top: h * HOUR_PX }} />)}
+                  {Array.from({ length: 24 }, (_, h) => <div key={h} className="absolute inset-x-0 border-t border-white/5" style={{ top: hourTop[h] }} />)}
                   {/* workday shading 9:15–5:00 */}
-                  {weekday && <div className="absolute inset-x-0 bg-white/[0.035]" style={{ top: (555 / 60) * HOUR_PX, height: ((1020 - 555) / 60) * HOUR_PX }} />}
+                  {weekday && <div className="absolute inset-x-0 bg-white/[0.035]" style={{ top: y(555), height: y(1020) - y(555) }} />}
                   {/* now line */}
-                  {iso === today && <div className="absolute inset-x-0 border-t-2 border-rose-400/70 z-[5]" style={{ top: (nowMin / 60) * HOUR_PX }} />}
+                  {iso === today && <div className="absolute inset-x-0 border-t-2 border-rose-400/70 z-[5]" style={{ top: y(nowMin) }} />}
                   {(byDay[i] || []).map(({ call, top, lane, lanes }) => {
                     const st = STATUS[call.status];
                     return (
@@ -216,7 +228,7 @@ export default function LeadLifecycleCalendar() {
                             : call.callback ? `↩ ${firstName(call.callback.agent)} · ${mins(call.callback.business_minutes)}`
                             : call.status === 'pending' ? `Missed · ${call.waiting_minutes} min so far` : 'Missed · no callback'}
                         </div>
-                        <div className="text-[9px] leading-tight opacity-60 truncate">{call.property || call.line || ''}</div>
+                        <div className="text-[9px] leading-tight opacity-60 truncate">{call.line || 'JustCall'}{call.property ? ` · ${call.property}` : ''}</div>
                       </button>
                     );
                   })}

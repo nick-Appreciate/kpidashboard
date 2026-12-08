@@ -4,7 +4,8 @@
  * GET ?week=YYYY-MM-DD  (any date; snapped to that week's Monday, Central)
  *
  * Every inbound JustCall call in the week, classified and scored:
- *   category  resident (current/notice/future tenant) | prospect | other
+ *   category  resident (current/notice/future tenant) | prospect (incl. unknown
+ *             numbers calling the Leasing line) | other
  *             — matched by phone against justcall_contact_sync, the
  *             AppFolio-derived contact list that names numbers in JustCall.
  *   status    green   answered
@@ -97,8 +98,11 @@ export async function GET(request: NextRequest) {
   const calls = inbound.map((c) => {
     const phone = c.contact_number_norm;
     const contact = phone ? contacts.get(phone) : undefined;
-    const source = contact?.source ?? 'unknown';
-    const category: Category = source === 'tenant' ? 'resident' : source === 'prospect' ? 'prospect' : 'other';
+    // An unknown number calling the Leasing line is almost always a new prospect
+    // who hasn't got a guest card yet.
+    const source = contact?.source ?? (/leasing/i.test(c.justcall_line_name || '') ? 'new_leasing_caller' : 'unknown');
+    const category: Category = source === 'tenant' ? 'resident'
+      : source === 'prospect' || source === 'new_leasing_caller' ? 'prospect' : 'other';
     const label = contact ? splitLabel(contact.first_name, source) : { name: c.contact_name || displayPhone(phone), unit: null };
     const property = contact && contact.company && contact.company !== 'Vendor' ? contact.company : null;
 
@@ -129,7 +133,7 @@ export async function GET(request: NextRequest) {
       name: label.name,
       unit: label.unit,
       category,
-      source,                      // tenant | prospect | former_tenant | vendor | unknown
+      source,                      // tenant | prospect | new_leasing_caller | former_tenant | vendor | unknown
       property,
       line: c.justcall_line_name,
       outcome: MISSED.has(c.call_type) ? c.call_type : answered ? 'answered' : c.call_type,
@@ -142,8 +146,9 @@ export async function GET(request: NextRequest) {
   });
 
   const properties = [...new Set(calls.map((c) => c.property).filter(Boolean) as string[])].sort();
+  const lines = [...new Set(calls.map((c) => c.line).filter(Boolean) as string[])].sort();
   return NextResponse.json(
-    { week_start: weekStart, sla_minutes: SLA_MIN, workday: '9:15 AM–5:00 PM CT, Mon–Fri', calls, properties },
+    { week_start: weekStart, sla_minutes: SLA_MIN, workday: '9:15 AM–5:00 PM CT, Mon–Fri', calls, properties, lines },
     { headers: { 'Cache-Control': 'private, max-age=30, stale-while-revalidate=60' } },
   );
 }
