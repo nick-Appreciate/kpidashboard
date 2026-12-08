@@ -10,8 +10,10 @@
  *             AppFolio-derived contact list that names numbers in JustCall.
  *   status    green   answered
  *             yellow  missed, but we called back within 10 workday minutes
- *             late    missed, called back — but after 10 workday minutes
- *             red     missed and never called back
+ *             late    missed, called back after 10 workday minutes — or never
+ *                     called back but contacted later some other way (we
+ *                     texted them, or they called again and got through)
+ *             red     missed and no contact of any kind with the number since
  *             pending missed, no callback yet, and fewer than 10 workday
  *                     minutes have elapsed (still has time)
  *   Workday minutes = Mon–Fri 9:15 AM–5:00 PM Central (lib/businessMinutes).
@@ -82,18 +84,33 @@ export async function GET(request: NextRequest) {
 
   // Outgoing attempts (callbacks) and contact classification for those numbers, in chunks.
   const outgoing: CallRow[] = [];
+  // Any other contact with the number after a missed call: answered inbound calls
+  // (any time later, not just within the hour) and texts we sent.
+  type Contact = { at: string; agent: string | null; via: 'their call' | 'text' };
+  const otherContact = new Map<string, Contact[]>();
+  const addContact = (p: string, c: Contact) => { if (!otherContact.has(p)) otherContact.set(p, []); otherContact.get(p)!.push(c); };
   const contacts = new Map<string, { source: string; first_name: string; company: string | null }>();
   for (let i = 0; i < phones.length; i += 150) {
     const chunk = phones.slice(i, i + 150);
-    const [out, con] = await Promise.all([
+    const [out, con, ans, txt] = await Promise.all([
       fetchAllRows<CallRow>(() => supabase.from('justcall_calls').select(cols)
         .eq('direction', 'Outgoing').neq('call_type', 'failed').in('contact_number_norm', chunk)
         .gte('call_at', startUtc.toISOString()).lt('call_at', callbackHorizon.toISOString())
         .order('call_at', { ascending: true })),
       supabase.from('justcall_contact_sync').select('phone_norm, source, first_name, company').in('phone_norm', chunk),
+      fetchAllRows<CallRow>(() => supabase.from('justcall_calls').select(cols)
+        .eq('direction', 'Incoming').eq('call_type', 'answered').in('contact_number_norm', chunk)
+        .gte('call_at', startUtc.toISOString()).lt('call_at', callbackHorizon.toISOString())
+        .order('call_at', { ascending: true })),
+      fetchAllRows<{ contact_number_norm: string; sms_at: string; agent_name: string | null }>(() => supabase.from('justcall_texts')
+        .select('contact_number_norm, sms_at, agent_name').ilike('direction', 'out%').in('contact_number_norm', chunk)
+        .gte('sms_at', startUtc.toISOString()).lt('sms_at', callbackHorizon.toISOString())
+        .order('sms_at', { ascending: true })),
     ]);
     if (out.error) return NextResponse.json({ error: out.error.message }, { status: 500 });
     outgoing.push(...out.data);
+    for (const a of ans.data) addContact(a.contact_number_norm!, { at: a.call_at, agent: a.agent_name, via: 'their call' });
+    for (const t of txt.data) addContact(t.contact_number_norm, { at: t.sms_at, agent: t.agent_name, via: 'text' });
     for (const c of (con.data || []) as any[]) contacts.set(c.phone_norm, c);
   }
   // Which calls already have a JustCall AI transcript (fetched by sync-justcall?only=ai).
@@ -103,6 +120,9 @@ export async function GET(request: NextRequest) {
     const { data: ai } = await supabase.from('justcall_call_ai').select('call_id').eq('status', 'ready').in('call_id', ids.slice(i, i + 200));
     for (const a of (ai || []) as any[]) withTranscript.add(a.call_id);
   }
+
+  for (const list of otherContact.values()) list.sort((a, b) => a.at.localeCompare(b.at));
+  const contactAfter = (phone: string | null, at: Date) => (phone && otherContact.get(phone)?.find((c) => new Date(c.at) > at)) || null;
 
   const outByPhone = new Map<string, CallRow[]>();
   for (const o of outgoing) {
@@ -127,12 +147,17 @@ export async function GET(request: NextRequest) {
     let status: Status = 'green';
     let callback: { at: string; agent: string | null; business_minutes: number; outcome: string; jc_id: string } | null = null;
     let waiting_minutes: number | null = null;
+    let reached: Contact | null = null;
     if (!answered) {
       const next = (phone && outByPhone.get(phone)?.find((o) => new Date(o.call_at) > at)) || null;
+      const other = contactAfter(phone, at);
       if (next) {
         const mins = businessMinutesBetween(at, new Date(next.call_at));
         callback = { at: next.call_at, agent: next.agent_name, business_minutes: Math.round(mins), outcome: next.call_type, jc_id: next.id };
         status = mins <= SLA_MIN ? 'yellow' : 'late';
+      } else if (other) {
+        reached = other;   // never called back, but contacted since (text / they got through later)
+        status = 'late';
       } else {
         waiting_minutes = Math.round(businessMinutesBetween(at, now));
         status = waiting_minutes < SLA_MIN ? 'pending' : 'red';
@@ -162,7 +187,7 @@ export async function GET(request: NextRequest) {
       callback,
       waiting_minutes,
       phone_norm: phone,
-      reached: null as { at: string; agent: string | null } | null, // reached on a later call in the group
+      reached: reached as Contact | null, // contacted since without a callback (later answered call or text)
       group_id: c.call_sid,        // filled in below
       group_size: 1,
       group_status: status as Status,
@@ -191,6 +216,7 @@ export async function GET(request: NextRequest) {
       else {
         const next = outByPhone.get(phone)?.find((o) => new Date(o.call_at) > start);
         if (next) gs = businessMinutesBetween(start, new Date(next.call_at)) <= SLA_MIN ? 'yellow' : 'late';
+        else if (contactAfter(phone, start)) gs = 'late';
         else gs = businessMinutesBetween(start, now) < SLA_MIN ? 'pending' : 'red';
       }
       for (const g of group) {
@@ -199,7 +225,7 @@ export async function GET(request: NextRequest) {
         // group was reached — show it green, with who picked up.
         if (g.status !== 'green') {
           const later = group.find((x) => x.status === 'green' && x.outcome === 'answered' && x.at > g.at);
-          if (later) { g.status = 'green'; g.reached = { at: later.at, agent: later.agent }; g.callback = null; g.waiting_minutes = null; }
+          if (later) { g.status = 'green'; g.reached = { at: later.at, agent: later.agent, via: 'their call' }; g.callback = null; g.waiting_minutes = null; }
         }
       }
       group = [];

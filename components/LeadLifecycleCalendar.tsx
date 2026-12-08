@@ -6,8 +6,8 @@
  * Columns are days (oldest → today), rows are hours (Central). Each call is a card:
  *   green   answered
  *   yellow  missed, called back within 10 workday minutes
- *   orange  missed, called back after 10 workday minutes
- *   red     missed, never called back
+ *   orange  missed, called back after 10 workday minutes, or only reached later (text / their next call)
+ *   red     missed, no contact of any kind with the number since
  *   gray    missed, still inside the 10-minute window
  * Workday minutes = Mon–Fri 9:15 AM–5:00 PM CT (shaded on the grid).
  */
@@ -30,7 +30,7 @@ interface Call {
   jc_id: string; has_transcript: boolean;
   waiting_minutes: number | null;
   group_id: string; group_size: number; group_status: Status;
-  reached: { at: string; agent: string | null } | null;
+  reached: { at: string; agent: string | null; via: 'their call' | 'text' } | null;
 }
 interface Resp { range_start: string; range_end: string; days: number; sla_minutes: number; workday: string; calls: Call[]; properties: string[]; lines: string[] }
 
@@ -40,11 +40,17 @@ const CARD_PX = 50;
 const NDAYS = 5;           // trailing days shown
 const COLS = [0, 1, 2, 3, 4];
 
+/** Card line for a missed call that was contacted some way other than a callback. */
+const reachedText = (c: Call) => !c.reached ? ''
+  : c.status === 'green' ? `✓ Reached on next call · ${firstName(c.reached.agent)}`
+  : c.reached.via === 'text' ? `✉ Texted · ${firstName(c.reached.agent)} · ${fmtDayTime(c.reached.at)}`
+  : `✓ Reached later · ${firstName(c.reached.agent)} · ${fmtDayTime(c.reached.at)}`;
+
 const STATUS: Record<Status, { label: string; card: string; dot: string }> = {
   green:   { label: 'Answered',               card: 'bg-emerald-500/15 border-emerald-500/50 text-emerald-50', dot: 'bg-emerald-400' },
   yellow:  { label: 'Called back ≤ 10 min',   card: 'bg-amber-500/15 border-amber-400/60 text-amber-50',       dot: 'bg-amber-400' },
-  late:    { label: 'Called back > 10 min',   card: 'bg-orange-500/15 border-orange-500/60 text-orange-50',    dot: 'bg-orange-400' },
-  red:     { label: 'Never called back',      card: 'bg-rose-600/25 border-rose-500 border-2 text-rose-50',     dot: 'bg-rose-500' },
+  late:    { label: 'Late / reached later',   card: 'bg-orange-500/15 border-orange-500/60 text-orange-50',    dot: 'bg-orange-400' },
+  red:     { label: 'No contact since',       card: 'bg-rose-600/25 border-rose-500 border-2 text-rose-50',     dot: 'bg-rose-500' },
   pending: { label: 'Waiting (< 10 min)',     card: 'bg-slate-500/15 border-slate-400/50 text-slate-100',     dot: 'bg-slate-400' },
 };
 const CATEGORY: Record<Category, { label: string; chip: string }> = {
@@ -152,7 +158,7 @@ export default function LeadLifecycleCalendar() {
   const byDay = useMemo(() => COLS.map((_, i) => layoutDay(visible.filter((c) => c.day === i), y)), [visible, hourTop]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Open items: callers (repeat calls within an hour = one caller) still waiting on
-  // a callback — no callback yet, and not reached on any later call in range.
+  // contact — no callback, text or answered call with the number since they called.
   // Respects the category / property / line filters (not the outcome filter).
   const [tick, setTick] = useState(() => Date.now());
   useEffect(() => { const t = setInterval(() => setTick(Date.now()), 1000); return () => clearInterval(t); }, []);
@@ -227,8 +233,8 @@ export default function LeadLifecycleCalendar() {
         {scoredTotal > 0 && (
           <span className="ml-auto text-[11px] text-slate-400">
             Reached within 10 min: <span className="text-slate-100 font-medium">{Math.round((100 * responded) / scoredTotal)}%</span> ({responded}/{scoredTotal})
-            <span className="mx-1.5 text-slate-600">·</span>Late callback: <span className="text-orange-300 font-medium">{statusCounts.late}</span>
-            <span className="mx-1.5 text-slate-600">·</span>Never called back: <span className="text-rose-300 font-medium">{statusCounts.red}</span>
+            <span className="mx-1.5 text-slate-600">·</span>Late / reached later: <span className="text-orange-300 font-medium">{statusCounts.late}</span>
+            <span className="mx-1.5 text-slate-600">·</span>No contact since: <span className="text-rose-300 font-medium">{statusCounts.red}</span>
           </span>
         )}
       </div>
@@ -289,10 +295,10 @@ export default function LeadLifecycleCalendar() {
                           <CallButton number={call.dial} className={`${call.group_size > 1 ? '' : 'ml-auto'} shrink-0 px-1 text-[10px]`} />
                         </div>
                         <div className="text-[11px] leading-tight opacity-80 truncate">
-                          {call.reached ? `✓ Reached on next call · ${firstName(call.reached.agent)}`
+                          {call.reached ? reachedText(call)
                             : call.status === 'green' ? `✓ ${firstName(call.agent)}`
                             : call.callback ? `↩ ${firstName(call.callback.agent)} · ${mins(call.callback.business_minutes)}`
-                            : call.status === 'pending' ? `Missed · ${call.waiting_minutes} min so far` : '✕ Never called back'}
+                            : call.status === 'pending' ? `Missed · ${call.waiting_minutes} min so far` : '✕ No contact since'}
                         </div>
                         <div className="text-[10px] leading-tight opacity-60 truncate">{call.line || 'JustCall'}{call.property ? ` · ${call.property}` : ''}</div>
                       </div>
@@ -363,7 +369,9 @@ export default function LeadLifecycleCalendar() {
               <dt className="text-slate-500">{selected.outcome === 'answered' ? 'Answered by' : 'Rang'}</dt><dd className="text-slate-200">{selected.agent || '—'}</dd>
               {selected.reached && (<>
                 <dt className="text-slate-500">Reached</dt>
-                <dd className="text-slate-200">Called again at {fmtDayTime(selected.reached.at)} — answered by {selected.reached.agent || 'someone'}</dd>
+                <dd className="text-slate-200">{selected.reached.via === 'text'
+                  ? `Not called back — texted by ${selected.reached.agent || 'someone'} at ${fmtDayTime(selected.reached.at)}`
+                  : `${selected.status === 'green' ? 'Called again' : 'Not called back — they called again'} at ${fmtDayTime(selected.reached.at)}, answered by ${selected.reached.agent || 'someone'}`}</dd>
               </>)}
               {selected.outcome !== 'answered' && !selected.reached && (<>
                 <dt className="text-slate-500">Callback</dt>
