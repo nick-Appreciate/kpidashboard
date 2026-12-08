@@ -32,7 +32,7 @@ interface Call {
   jc_id: string; has_transcript: boolean;
   waiting_minutes: number | null;
   group_id: string; group_size: number; group_status: Status;
-  reached: { at: string; agent: string | null; via: 'their call' | 'text' } | null;
+  reached: { at: string; agent: string | null; via: 'their call' | 'text' | 'appfolio'; detail?: string | null } | null;
 }
 interface Resp { range_start: string; range_end: string; days: number; sla_minutes: number; workday: string; calls: Call[]; properties: string[]; lines: string[] }
 
@@ -46,6 +46,7 @@ const COLS = [0, 1, 2, 3, 4];
 const reachedText = (c: Call) => !c.reached ? ''
   : c.status === 'green' ? `✓ Reached on next call · ${firstName(c.reached.agent)}`
   : c.reached.via === 'text' ? `✉ Texted · ${firstName(c.reached.agent)} · ${fmtDayTime(c.reached.at)}`
+  : c.reached.via === 'appfolio' ? `AF ${c.reached.detail || 'activity'} · ~${fmtDayTime(c.reached.at)}`
   : `✓ Reached later · ${firstName(c.reached.agent)} · ${fmtDayTime(c.reached.at)}`;
 
 const STATUS: Record<Status, { label: string; card: string; dot: string }> = {
@@ -399,6 +400,8 @@ export default function LeadLifecycleCalendar() {
                 <dt className="text-slate-500">Reached</dt>
                 <dd className="text-slate-200">{selected.reached.via === 'text'
                   ? `Not called back — texted by ${selected.reached.agent || 'someone'} at ${fmtDayTime(selected.reached.at)}`
+                  : selected.reached.via === 'appfolio'
+                  ? `Not called back — AppFolio guest card shows “${selected.reached.detail}” (seen by ~${fmtDayTime(selected.reached.at)})`
                   : `${selected.status === 'green' ? 'Called again' : 'Not called back — they called again'} at ${fmtDayTime(selected.reached.at)}, answered by ${selected.reached.agent || 'someone'}`}</dd>
               </>)}
               {selected.outcome !== 'answered' && !selected.reached && (<>
@@ -455,3 +458,4 @@ function Transcript({ id, title }: { id: string; title: string }) {
     </div>
   );
 }
+

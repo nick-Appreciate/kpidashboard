@@ -13,9 +13,10 @@
  *   status    green   answered
  *             yellow  missed, but we called back within 10 workday minutes
  *             late    missed, called back after 10 workday minutes — or never
- *                     called back but contacted later some other way (a person
- *                     texted them, or they called again and got through —
- *                     lead-engine automated texts don't count)
+ *                     called back but contacted later some other way: a person
+ *                     texted them in JustCall, AppFolio guest-card activity
+ *                     (Text/Email Sent, Call), or they called again and got through.
+ *                     Lead-engine automated texts don't count.
  *             red     missed and no contact of any kind with the number since
  *             pending missed, no callback yet, and fewer than 10 workday
  *                     minutes have elapsed (still has time)
@@ -105,13 +106,13 @@ export async function GET(request: NextRequest) {
   const outgoing: CallRow[] = [];
   // Any other contact with the number after a missed call: answered inbound calls
   // (any time later, not just within the hour) and texts we sent.
-  type Contact = { at: string; agent: string | null; via: 'their call' | 'text' };
+  type Contact = { at: string; agent: string | null; via: 'their call' | 'text' | 'appfolio'; detail?: string | null };
   const otherContact = new Map<string, Contact[]>();
   const addContact = (p: string, c: Contact) => { if (!otherContact.has(p)) otherContact.set(p, []); otherContact.get(p)!.push(c); };
   const contacts = new Map<string, { source: string; source_id: string; first_name: string; company: string | null }>();
   for (let i = 0; i < phones.length; i += 150) {
     const chunk = phones.slice(i, i + 150);
-    const [out, con, ans, txt, auto] = await Promise.all([
+    const [out, con, ans, txt, auto, afAct] = await Promise.all([
       fetchAllRows<CallRow>(() => supabase.from('justcall_calls').select(cols)
         .eq('direction', 'Outgoing').neq('call_type', 'failed').in('contact_number_norm', chunk)
         .gte('call_at', startUtc.toISOString()).lt('call_at', callbackHorizon.toISOString())
@@ -131,12 +132,17 @@ export async function GET(request: NextRequest) {
       fetchAllRows<{ external_id: string | null }>(() => supabase.from('lead_outbox')
         .select('external_id').eq('channel', 'sms').eq('status', 'sent').in('phone_norm', chunk)
         .gte('sent_at', startUtc.toISOString())),
+      // AppFolio guest-card outbound activity (logged by trigger as the sync observes it).
+      fetchAllRows<{ phone_norm: string; activity_type: string; observed_at: string }>(() => supabase.from('af_guest_card_activity')
+        .select('phone_norm, activity_type, observed_at').in('phone_norm', chunk)
+        .gte('observed_at', startUtc.toISOString()).lt('observed_at', callbackHorizon.toISOString())),
     ]);
     if (out.error) return NextResponse.json({ error: out.error.message }, { status: 500 });
     outgoing.push(...out.data);
     for (const a of ans.data) addContact(a.contact_number_norm!, { at: a.call_at, agent: a.agent_name, via: 'their call' });
     const automated = new Set(auto.data.map((a) => a.external_id).filter(Boolean));
     for (const t of txt.data) if (!automated.has(t.id)) addContact(t.contact_number_norm, { at: t.sms_at, agent: t.agent_name, via: 'text' });
+    for (const a of afAct.data) addContact(a.phone_norm, { at: a.observed_at, agent: null, via: 'appfolio', detail: a.activity_type });
     for (const c of (con.data || []) as any[]) contacts.set(c.phone_norm, c);
   }
   // Which calls already have a JustCall AI transcript (fetched by sync-justcall?only=ai).
