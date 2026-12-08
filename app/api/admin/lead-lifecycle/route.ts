@@ -210,6 +210,6 @@ export async function GET(request: NextRequest) {
   return NextResponse.json(
     { week_start: weekStart, sla_minutes: SLA_MIN, workday: '9:15 AM–5:00 PM CT, Mon–Fri',
       calls: calls.map(({ phone_norm, ...rest }) => rest), properties, lines },
-    { headers: { 'Cache-Control': 'private, max-age=30, stale-while-revalidate=60' } },
+    { headers: { 'Cache-Control': 'private, max-age=10, stale-while-revalidate=20' } },
   );
 }

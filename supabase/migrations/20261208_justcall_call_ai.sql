@@ -36,3 +36,13 @@ SELECT cron.schedule('justcall-ai-5min', '3-59/5 * * * *', $$
     headers := jsonb_build_object('Content-Type', 'application/json',
       'Authorization', 'Bearer ' || (SELECT decrypted_secret FROM vault.decrypted_secrets WHERE name = 'anon_key')),
     body := '{}'::jsonb, timeout_milliseconds := 150000) $$);
+
+-- Near-live call data for Lead Lifecycle's open-items timers: a light sync of
+-- the last day every 2 minutes (the 15-minute job still covers the full week).
+SELECT cron.unschedule('sync-justcall-recent-2min') WHERE EXISTS (SELECT 1 FROM cron.job WHERE jobname = 'sync-justcall-recent-2min');
+SELECT cron.schedule('sync-justcall-recent-2min', '*/2 * * * *', $$
+  SELECT net.http_post(
+    url := (SELECT decrypted_secret FROM vault.decrypted_secrets WHERE name = 'project_url') || '/functions/v1/sync-justcall?days=1',
+    headers := jsonb_build_object('Content-Type', 'application/json',
+      'Authorization', 'Bearer ' || (SELECT decrypted_secret FROM vault.decrypted_secrets WHERE name = 'anon_key')),
+    body := '{}'::jsonb, timeout_milliseconds := 60000) $$);

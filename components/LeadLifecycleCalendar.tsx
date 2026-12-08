@@ -12,9 +12,10 @@
  * Workday minutes = Mon–Fri 9:15 AM–5:00 PM CT (shaded on the grid).
  */
 
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import useSWR from 'swr';
 import { fetcher } from '../lib/swr';
+import { businessMinutesBetween, ctParts, WORKDAY_START_MIN, WORKDAY_END_MIN } from '../lib/businessMinutes';
 
 type Category = 'resident' | 'prospect' | 'other';
 type Status = 'green' | 'yellow' | 'late' | 'red' | 'pending';
@@ -96,7 +97,7 @@ export default function LeadLifecycleCalendar() {
   const [selected, setSelected] = useState<Call | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
 
-  const { data, error, isLoading } = useSWR<Resp>(`/api/admin/lead-lifecycle${week ? `?week=${week}` : ''}`, fetcher, { refreshInterval: 60_000 });
+  const { data, error, isLoading } = useSWR<Resp>(`/api/admin/lead-lifecycle${week ? `?week=${week}` : ''}`, fetcher, { refreshInterval: 20_000, revalidateOnFocus: true });
   const weekStart = data?.week_start ?? week;
 
 
@@ -128,6 +129,32 @@ export default function LeadLifecycleCalendar() {
   const hourTop = useMemo(() => { const t = [0]; hourPx.forEach((px) => t.push(t[t.length - 1] + px)); return t; }, [hourPx]);
   const y = (minute: number) => { const h = Math.min(23, Math.floor(minute / 60)); return hourTop[h] + ((minute - h * 60) / 60) * hourPx[h]; };
   const byDay = useMemo(() => DAYS.map((_, i) => layoutDay(visible.filter((c) => c.day === i), y)), [visible, hourTop]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Open items: callers (repeat calls within an hour = one caller) still waiting on
+  // a callback — no callback yet, and not reached on any later call this week.
+  // Respects the category / property / line filters (not the outcome filter).
+  const [tick, setTick] = useState(() => Date.now());
+  useEffect(() => { const t = setInterval(() => setTick(Date.now()), 1000); return () => clearInterval(t); }, []);
+  const openItems = useMemo(() => {
+    const groups = new Map<string, Call[]>();
+    for (const c of scoped) { if (!groups.has(c.group_id)) groups.set(c.group_id, []); groups.get(c.group_id)!.push(c); }
+    const all = data?.calls || [];
+    const out: { first: Call; last: Call; calls: Call[] }[] = [];
+    for (const list of groups.values()) {
+      const first = list.reduce((a, b) => (a.at < b.at ? a : b));
+      if (first.group_status !== 'red' && first.group_status !== 'pending') continue;
+      const last = list.reduce((a, b) => (a.at > b.at ? a : b));
+      const reachedLater = all.some((c) => c.phone === first.phone && c.at > last.at && c.status === 'green');
+      if (!reachedLater) out.push({ first, last, calls: list });
+    }
+    return out.sort((a, b) => a.first.at.localeCompare(b.first.at)); // longest waiting first
+  }, [scoped, data]);
+  const inWorkday = (() => { const p = ctParts(new Date(tick)); const m = p.hh * 60 + p.mm; return p.dow > 0 && p.dow < 6 && m >= WORKDAY_START_MIN && m < WORKDAY_END_MIN; })();
+  const clock = (fromIso: string) => {
+    const secs = Math.floor(businessMinutesBetween(new Date(fromIso), new Date(tick)) * 60);
+    const h = Math.floor(secs / 3600), m = Math.floor((secs % 3600) / 60), sec = secs % 60;
+    return { secs, text: h ? `${h}h ${String(m).padStart(2, '0')}m` : `${m}:${String(sec).padStart(2, '0')}` };
+  };
 
   const today = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Chicago' });
   const nowMin = (() => { const p = new Date().toLocaleTimeString('en-GB', { timeZone: 'America/Chicago', hour12: false }).split(':'); return +p[0] * 60 + +p[1]; })();
@@ -185,29 +212,30 @@ export default function LeadLifecycleCalendar() {
 
       {error && <div className="text-rose-300 text-sm">Failed to load calls.</div>}
 
+      <div className="flex flex-col xl:flex-row gap-4 items-stretch xl:items-start">
       {/* Calendar */}
-      <div ref={scrollRef} className="glass-card overflow-auto max-h-[75vh] relative">
-        <div className="min-w-[980px]">
-          <div className="sticky top-0 z-10 grid grid-cols-[56px_repeat(7,minmax(0,1fr))] bg-[var(--surface-base,#0b1120)] border-b border-[var(--glass-border)]">
+      <div ref={scrollRef} className="glass-card overflow-auto max-h-[75vh] relative flex-1 min-w-0">
+        <div className="min-w-[700px]">
+          <div className="sticky top-0 z-10 grid grid-cols-[40px_repeat(7,minmax(0,1fr))] bg-[var(--surface-base,#0b1120)] border-b border-[var(--glass-border)]">
             <div />
             {DAYS.map((d, i) => {
               const iso = weekStart ? addDays(weekStart, i) : '';
               const n = (byDay[i] || []).length;
               return (
-                <div key={d} className={`px-2 py-2 text-xs border-l border-[var(--glass-border)] ${iso === today ? 'text-accent-light' : 'text-slate-300'}`}>
+                <div key={d} className={`px-1.5 py-2 text-[11px] border-l border-[var(--glass-border)] ${iso === today ? 'text-accent-light' : 'text-slate-300'}`}>
                   <span className="font-medium">{d}</span>{' '}
                   <span className="text-slate-500">{iso && new Date(`${iso}T12:00:00Z`).getUTCDate()}</span>
-                  <span className="float-right text-slate-500">{n} call{n === 1 ? '' : 's'}</span>
+                  <span className="float-right text-slate-500">{n}</span>
                 </div>
               );
             })}
           </div>
 
-          <div className="grid grid-cols-[56px_repeat(7,minmax(0,1fr))] relative" style={{ height: hourTop[24] }}>
+          <div className="grid grid-cols-[40px_repeat(7,minmax(0,1fr))] relative" style={{ height: hourTop[24] }}>
             {/* Hour labels */}
             <div className="relative">
               {Array.from({ length: 24 }, (_, h) => (
-                <div key={h} className={`absolute right-2 text-[10px] -translate-y-1/2 ${hourPx[h] === HOUR_PX ? 'text-slate-500' : 'text-slate-600'}`} style={{ top: hourTop[h] }}>{h ? fmtHour(h) : ''}</div>
+                <div key={h} className={`absolute right-1 text-[9px] -translate-y-1/2 ${hourPx[h] === HOUR_PX ? 'text-slate-500' : 'text-slate-600'}`} style={{ top: hourTop[h] }}>{h ? fmtHour(h) : ''}</div>
               ))}
             </div>
             {DAYS.map((d, i) => {
@@ -251,6 +279,39 @@ export default function LeadLifecycleCalendar() {
           </div>
         </div>
         {isLoading && <div className="absolute inset-0 flex items-center justify-center text-xs text-slate-400">Loading calls…</div>}
+      </div>
+
+      {/* Open items — live */}
+      <aside className="glass-card xl:w-80 shrink-0 max-h-[75vh] overflow-auto">
+        <div className="sticky top-0 z-10 px-3 py-2 border-b border-[var(--glass-border)] bg-[var(--surface-base,#0b1120)] flex items-center gap-2">
+          <span className="relative flex h-2 w-2"><span className="absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-60 animate-ping" /><span className="relative inline-flex h-2 w-2 rounded-full bg-rose-500" /></span>
+          <span className="text-xs font-semibold text-slate-100">Open items</span>
+          <span className="text-[11px] text-slate-400">{openItems.length}</span>
+          <span className={`ml-auto text-[10px] ${inWorkday ? 'text-emerald-300' : 'text-slate-500'}`}>{inWorkday ? 'clock running' : 'clock paused · after hours'}</span>
+        </div>
+        {!openItems.length && <div className="p-4 text-xs text-slate-500">Nothing open — every caller this week has been answered or called back.</div>}
+        <ul className="divide-y divide-white/5">
+          {openItems.map(({ first, last, calls }) => {
+            const t = clock(first.at);
+            const over = t.secs >= (data?.sla_minutes ?? 10) * 60;
+            return (
+              <li key={first.group_id}>
+                <button onClick={() => setSelected(last)} className="w-full text-left px-3 py-2 hover:bg-white/5">
+                  <div className="flex items-center gap-1.5">
+                    <span className={`px-1 rounded text-[9px] ${CATEGORY[first.category].chip}`}>{CATEGORY[first.category].label}</span>
+                    <span className="text-xs text-slate-100 truncate">{first.name}{first.unit ? ` · ${first.unit}` : ''}</span>
+                    <span className={`ml-auto shrink-0 font-mono text-xs tabular-nums ${over ? 'text-rose-300' : 'text-amber-200'}`}>{t.text}</span>
+                  </div>
+                  <div className="mt-0.5 text-[10px] text-slate-400 truncate">
+                    {fmtDayTime(first.at)}{calls.length > 1 ? ` · ${calls.length} calls` : ''} · {first.outcome}{first.agent ? ` · rang ${firstName(first.agent)}` : ''}
+                  </div>
+                  <div className="text-[10px] text-slate-500 truncate">{first.line || 'JustCall'}{first.property ? ` · ${first.property}` : ''} · {first.phone}</div>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      </aside>
       </div>
 
       {/* Detail drawer */}
