@@ -2,6 +2,8 @@
  * /api/admin/lead-lifecycle
  *
  * GET ?end=YYYY-MM-DD  (last day shown, Central; default today)
+ *     &days=N            (default 5, max 90)
+ *     &trend=1           (one slim row per caller group — for the trend chart)
  *
  * Every inbound JustCall call in the trailing 5 days (end-4 … end), classified and scored:
  *   category  resident (current/notice/future tenant) | prospect (incl. unknown
@@ -31,7 +33,7 @@ import { businessMinutesBetween, ctParts, ctToUtc } from '../../../../lib/busine
 export const dynamic = 'force-dynamic';
 
 const SLA_MIN = 10;
-const DAYS = 5; // trailing window shown on the calendar
+const DEFAULT_DAYS = 5; // trailing window shown on the calendar
 const MISSED = new Set(['missed', 'voicemail', 'abandoned']);
 
 type Category = 'resident' | 'prospect' | 'other';
@@ -54,12 +56,18 @@ function splitLabel(label: string, source: string) {
   return { name: name || label, unit };
 }
 
+function addDaysIso(iso: string, n: number) {
+  const d = new Date(`${iso}T12:00:00Z`); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10);
+}
+
 export async function GET(request: NextRequest) {
   const auth = await requirePage(request, 'leasing_speed_to_lead');
   if ('error' in auth) return auth.error;
   const supabase = auth.supabase;
 
   const param = request.nextUrl.searchParams.get('end');
+  const trend = request.nextUrl.searchParams.get('trend') === '1';
+  const DAYS = Math.min(90, Math.max(1, Number(request.nextUrl.searchParams.get('days')) || DEFAULT_DAYS));
   const today = ctParts(new Date());
   const [ey, em, ed] = param && /^\d{4}-\d{2}-\d{2}$/.test(param) ? param.split('-').map(Number) : [today.y, today.m, today.d];
   const startDate = new Date(Date.UTC(ey, em - 1, ed - (DAYS - 1)));
@@ -116,7 +124,7 @@ export async function GET(request: NextRequest) {
   // Which calls already have a JustCall AI transcript (fetched by sync-justcall?only=ai).
   const withTranscript = new Set<string>();
   const ids = inbound.map((c) => c.id);
-  for (let i = 0; i < ids.length; i += 200) {
+  for (let i = 0; !trend && i < ids.length; i += 200) {
     const { data: ai } = await supabase.from('justcall_call_ai').select('call_id').eq('status', 'ready').in('call_id', ids.slice(i, i + 200));
     for (const a of (ai || []) as any[]) withTranscript.add(a.call_id);
   }
@@ -235,6 +243,15 @@ export async function GET(request: NextRequest) {
       group.push(c);
     }
     close();
+  }
+
+  if (trend) {
+    // One row per caller group (repeat calls within an hour count once), dated by its first call.
+    const groups = calls.filter((c) => c.group_id === c.id).map((c) => ({
+      date: addDaysIso(rangeStart, c.day), category: c.category, property: c.property, line: c.line, status: c.group_status,
+    }));
+    return NextResponse.json({ range_start: rangeStart, range_end: rangeEnd, groups },
+      { headers: { 'Cache-Control': 'private, max-age=60, stale-while-revalidate=120' } });
   }
 
   const properties = [...new Set(calls.map((c) => c.property).filter(Boolean) as string[])].sort();

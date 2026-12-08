@@ -15,6 +15,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import useSWR from 'swr';
 import { fetcher } from '../lib/swr';
+import LeadResponseTrend from './LeadResponseTrend';
 import { businessMinutesBetween, ctParts, WORKDAY_START_MIN, WORKDAY_END_MIN } from '../lib/businessMinutes';
 
 type Category = 'resident' | 'prospect' | 'other';
@@ -345,6 +346,8 @@ export default function LeadLifecycleCalendar() {
         </ul>
       </aside>
       </div>
+
+      <LeadResponseTrend category={category} property={property} line={line} />
 
       {/* Detail drawer */}
       {selected && (
