@@ -16,7 +16,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import useSWR from 'swr';
 import { fetcher } from '../lib/swr';
 import LeadResponseTrend from './LeadResponseTrend';
-import { businessMinutesBetween, ctParts, WORKDAY_START_MIN, WORKDAY_END_MIN } from '../lib/businessMinutes';
+import { businessMinutesBetween, ctParts, isWorkday, WORKDAY_START_MIN, WORKDAY_END_MIN } from '../lib/businessMinutes';
 
 type Category = 'resident' | 'prospect' | 'other';
 type Status = 'green' | 'yellow' | 'late' | 'red' | 'pending';
@@ -181,7 +181,7 @@ export default function LeadLifecycleCalendar() {
     const rank: Record<Category, number> = { prospect: 0, resident: 1, other: 2 };
     return out.sort((a, b) => rank[a.first.category] - rank[b.first.category] || a.first.at.localeCompare(b.first.at));
   }, [scoped, data, showOtherOpen, category]);
-  const inWorkday = (() => { const p = ctParts(new Date(tick)); const m = p.hh * 60 + p.mm; return p.dow > 0 && p.dow < 6 && m >= WORKDAY_START_MIN && m < WORKDAY_END_MIN; })();
+  const inWorkday = (() => { const p = ctParts(new Date(tick)); const m = p.hh * 60 + p.mm; return isWorkday(`${p.y}-${String(p.m).padStart(2, '0')}-${String(p.d).padStart(2, '0')}`) && m >= WORKDAY_START_MIN && m < WORKDAY_END_MIN; })();
   const clock = (fromIso: string) => {
     const secs = Math.floor(businessMinutesBetween(new Date(fromIso), new Date(tick)) * 60);
     const h = Math.floor(secs / 3600), m = Math.floor((secs % 3600) / 60), sec = secs % 60;
@@ -272,8 +272,7 @@ export default function LeadLifecycleCalendar() {
             </div>
             {COLS.map((i) => {
               const iso = rangeStart ? addDays(rangeStart, i) : '';
-              const dow = iso ? new Date(`${iso}T12:00:00Z`).getUTCDay() : 1;
-              const weekday = dow > 0 && dow < 6;
+              const weekday = iso ? isWorkday(iso) : true; // shade only real workdays (no weekends / company holidays)
               return (
                 <div key={i} className="relative border-l border-[var(--glass-border)]">
                   {/* hour lines */}
@@ -321,7 +320,7 @@ export default function LeadLifecycleCalendar() {
           <span className="relative flex h-2 w-2"><span className="absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-60 animate-ping" /><span className="relative inline-flex h-2 w-2 rounded-full bg-rose-500" /></span>
           <span className="text-xs font-semibold text-slate-100">Open items</span>
           <span className="text-[11px] text-slate-400">{openItems.length}</span>
-          <span className={`ml-auto text-[10px] ${inWorkday ? 'text-emerald-300' : 'text-slate-500'}`}>{inWorkday ? 'clock running' : 'clock paused · after hours'}</span>
+          <span className={`ml-auto text-[10px] ${inWorkday ? 'text-emerald-300' : 'text-slate-500'}`}>{inWorkday ? 'clock running' : 'clock paused · off hours'}</span>
         </div>
         {category !== 'other' && (
           <label className="flex items-center gap-1.5 px-3 py-1.5 border-b border-white/5 text-[10px] text-slate-400 cursor-pointer select-none">

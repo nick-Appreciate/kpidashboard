@@ -2,13 +2,33 @@
  * Business-minute math for call response times.
  *
  * Only minutes inside the Central-time workday count: Monday–Friday,
- * 9:15 AM – 5:00 PM America/Chicago (DST-aware). A call missed at 8 PM
- * starts its clock at 9:15 the next weekday morning.
+ * 9:15 AM – 5:00 PM America/Chicago (DST-aware), excluding company holidays.
+ * A call missed at 8 PM starts its clock at 9:15 the next workday morning.
  */
 
 export const WORKDAY_START_MIN = 9 * 60 + 15; // 9:15 AM
 export const WORKDAY_END_MIN = 17 * 60;       // 5:00 PM
 const TZ = 'America/Chicago';
+
+/**
+ * Company holidays — copied from Rippling (Time settings → Holidays →
+ * "Appreciate Holidays (US)"), which has no API for them. Update yearly.
+ * Christmas Eve 2025 was a half day; treated as a full holiday here.
+ */
+export const COMPANY_HOLIDAYS = new Set([
+  // 2025
+  '2025-01-01', '2025-05-26', '2025-07-04', '2025-09-01', '2025-11-27', '2025-11-28', '2025-12-24', '2025-12-25',
+  // 2026
+  '2026-01-01', '2026-05-25', '2026-07-03', '2026-09-07', '2026-11-11', '2026-11-26', '2026-12-24', '2026-12-25',
+  // 2027 (Rippling lists Christmas Eve and Christmas Day both on Fri Dec 24)
+  '2027-01-01', '2027-05-31', '2027-07-05', '2027-09-06', '2027-11-11', '2027-11-25', '2027-12-24',
+]);
+
+/** Is this Central calendar date (YYYY-MM-DD) a workday — Mon–Fri and not a company holiday? */
+export function isWorkday(iso: string): boolean {
+  const dow = new Date(`${iso}T12:00:00Z`).getUTCDay();
+  return dow !== 0 && dow !== 6 && !COMPANY_HOLIDAYS.has(iso);
+}
 
 const partsFmt = new Intl.DateTimeFormat('en-US', {
   timeZone: TZ, hourCycle: 'h23',
@@ -46,8 +66,7 @@ export function businessMinutesBetween(start: Date, end: Date): number {
     const y = day.getUTCFullYear(), m = day.getUTCMonth() + 1, d = day.getUTCDate();
     const open = ctToUtc(y, m, d, WORKDAY_START_MIN);
     if (open >= end) break;
-    const dow = day.getUTCDay();
-    if (dow !== 0 && dow !== 6) {
+    if (isWorkday(day.toISOString().slice(0, 10))) {
       const close = ctToUtc(y, m, d, WORKDAY_END_MIN);
       const a = Math.max(open.getTime(), start.getTime());
       const b = Math.min(close.getTime(), end.getTime());

@@ -18,7 +18,7 @@
  *             red     missed and no contact of any kind with the number since
  *             pending missed, no callback yet, and fewer than 10 workday
  *                     minutes have elapsed (still has time)
- *   Workday minutes = Mon–Fri 9:15 AM–5:00 PM Central (lib/businessMinutes).
+ *   Workday minutes = Mon–Fri 9:15 AM–5:00 PM Central, minus Rippling company holidays (lib/businessMinutes).
  *   group_*   repeat calls from one number within an hour of its first call;
  *             metrics count each group once (group_status), cards show each call.
  *   A callback = any outgoing call attempt to the same number after the
@@ -28,7 +28,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requirePage } from '../../../../lib/auth';
 import { fetchAllRows } from '../../../../lib/supabase-paging';
-import { businessMinutesBetween, ctParts, ctToUtc, WORKDAY_END_MIN } from '../../../../lib/businessMinutes';
+import { businessMinutesBetween, ctParts, ctToUtc, isWorkday, WORKDAY_END_MIN } from '../../../../lib/businessMinutes';
 
 export const dynamic = 'force-dynamic';
 
@@ -61,11 +61,10 @@ function addDaysIso(iso: string, n: number) {
 }
 
 function clockStartDay(iso: string, minute: number) {
-  const dow = (x: string) => new Date(`${x}T12:00:00Z`).getUTCDay();
   let day = iso;
-  if (dow(day) === 0 || dow(day) === 6 || minute >= WORKDAY_END_MIN) {
+  if (!isWorkday(day) || minute >= WORKDAY_END_MIN) {
     day = addDaysIso(day, 1);
-    while (dow(day) === 0 || dow(day) === 6) day = addDaysIso(day, 1);
+    while (!isWorkday(day)) day = addDaysIso(day, 1);
   }
   return day;
 }
@@ -258,7 +257,7 @@ export async function GET(request: NextRequest) {
   if (trend) {
     // One row per caller group (repeat calls within an hour count once), dated by the
     // workday its response clock starts on: a weekday call before 5 PM counts that day;
-    // after 5 PM or on a weekend it rolls to the next weekday (same rule as the timers).
+    // after 5 PM, on a weekend or on a company holiday it rolls to the next workday (same rule as the timers).
     const groups = calls.filter((c) => c.group_id === c.id).map((c) => ({
       date: clockStartDay(addDaysIso(rangeStart, c.day), c.minute), category: c.category, property: c.property, line: c.line, status: c.group_status,
     }));
