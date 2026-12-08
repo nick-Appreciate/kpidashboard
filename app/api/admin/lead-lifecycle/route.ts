@@ -1,0 +1,149 @@
+/**
+ * /api/admin/lead-lifecycle
+ *
+ * GET ?week=YYYY-MM-DD  (any date; snapped to that week's Monday, Central)
+ *
+ * Every inbound JustCall call in the week, classified and scored:
+ *   category  resident (current/notice/future tenant) | prospect | other
+ *             — matched by phone against justcall_contact_sync, the
+ *             AppFolio-derived contact list that names numbers in JustCall.
+ *   status    green   answered
+ *             yellow  missed, but we called back within 10 workday minutes
+ *             red     missed and no callback within 10 workday minutes
+ *             pending missed, no callback yet, and fewer than 10 workday
+ *                     minutes have elapsed (still has time)
+ *   Workday minutes = Mon–Fri 9:15 AM–5:00 PM Central (lib/businessMinutes).
+ *   A callback = any outgoing call attempt to the same number after the
+ *   missed call (answered or not — the attempt is the response).
+ */
+
+import { NextRequest, NextResponse } from 'next/server';
+import { requirePage } from '../../../../lib/auth';
+import { fetchAllRows } from '../../../../lib/supabase-paging';
+import { businessMinutesBetween, ctParts, ctToUtc, ctWeekStart } from '../../../../lib/businessMinutes';
+
+export const dynamic = 'force-dynamic';
+
+const SLA_MIN = 10;
+const MISSED = new Set(['missed', 'voicemail', 'abandoned']);
+
+type Category = 'resident' | 'prospect' | 'other';
+type Status = 'green' | 'yellow' | 'red' | 'pending';
+
+interface CallRow {
+  call_sid: string; contact_number_norm: string | null; contact_number: string | null; contact_name: string | null;
+  direction: string; call_type: string; call_at: string; duration_seconds: number | null;
+  agent_name: string | null; justcall_line_name: string | null;
+}
+
+function displayPhone(n: string | null) {
+  return n && n.length === 10 ? `(${n.slice(0, 3)}) ${n.slice(3, 6)}-${n.slice(6)}` : n || 'Unknown';
+}
+
+/** "Jala T. Adams - 1906-11" → { name: "Jala T. Adams", unit: "1906-11" } */
+function splitLabel(label: string, source: string) {
+  const name = label.replace(/\s+-\s+(Prospect|Vendor)$/i, '').replace(/\s+-\s+.+?(\s+\(former\))?$/, '');
+  const unit = source === 'tenant' || source === 'former_tenant' ? (label.match(/\s+-\s+(.+?)(\s+\(former\))?$/)?.[1] ?? null) : null;
+  return { name: name || label, unit };
+}
+
+export async function GET(request: NextRequest) {
+  const auth = await requirePage(request, 'leasing_speed_to_lead');
+  if ('error' in auth) return auth.error;
+  const supabase = auth.supabase;
+
+  const param = request.nextUrl.searchParams.get('week');
+  const weekStart = ctWeekStart(param && /^\d{4}-\d{2}-\d{2}$/.test(param) ? new Date(`${param}T18:00:00Z`) : new Date());
+  const [y, m, d] = weekStart.split('-').map(Number);
+  const startUtc = ctToUtc(y, m, d, 0);
+  const endUtc = ctToUtc(y, m, d + 7, 0);
+  const callbackHorizon = new Date(endUtc.getTime() + 7 * 86_400_000);
+  const now = new Date();
+
+  const cols = 'call_sid, contact_number_norm, contact_number, contact_name, direction, call_type, call_at, duration_seconds, agent_name, justcall_line_name';
+  const { data: inbound, error } = await fetchAllRows<CallRow>(() =>
+    supabase.from('justcall_calls').select(cols)
+      .eq('direction', 'Incoming').neq('call_type', 'blocked')
+      .gte('call_at', startUtc.toISOString()).lt('call_at', endUtc.toISOString())
+      .order('call_at', { ascending: true }),
+  );
+  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+
+  const phones = [...new Set(inbound.map((c) => c.contact_number_norm).filter(Boolean) as string[])];
+
+  // Outgoing attempts (callbacks) and contact classification for those numbers, in chunks.
+  const outgoing: CallRow[] = [];
+  const contacts = new Map<string, { source: string; first_name: string; company: string | null }>();
+  for (let i = 0; i < phones.length; i += 150) {
+    const chunk = phones.slice(i, i + 150);
+    const [out, con] = await Promise.all([
+      fetchAllRows<CallRow>(() => supabase.from('justcall_calls').select(cols)
+        .eq('direction', 'Outgoing').neq('call_type', 'failed').in('contact_number_norm', chunk)
+        .gte('call_at', startUtc.toISOString()).lt('call_at', callbackHorizon.toISOString())
+        .order('call_at', { ascending: true })),
+      supabase.from('justcall_contact_sync').select('phone_norm, source, first_name, company').in('phone_norm', chunk),
+    ]);
+    if (out.error) return NextResponse.json({ error: out.error.message }, { status: 500 });
+    outgoing.push(...out.data);
+    for (const c of (con.data || []) as any[]) contacts.set(c.phone_norm, c);
+  }
+  const outByPhone = new Map<string, CallRow[]>();
+  for (const o of outgoing) {
+    const k = o.contact_number_norm!;
+    if (!outByPhone.has(k)) outByPhone.set(k, []);
+    outByPhone.get(k)!.push(o);
+  }
+
+  const calls = inbound.map((c) => {
+    const phone = c.contact_number_norm;
+    const contact = phone ? contacts.get(phone) : undefined;
+    const source = contact?.source ?? 'unknown';
+    const category: Category = source === 'tenant' ? 'resident' : source === 'prospect' ? 'prospect' : 'other';
+    const label = contact ? splitLabel(contact.first_name, source) : { name: c.contact_name || displayPhone(phone), unit: null };
+    const property = contact && contact.company && contact.company !== 'Vendor' ? contact.company : null;
+
+    const at = new Date(c.call_at);
+    const answered = c.call_type === 'answered';
+    let status: Status = 'green';
+    let callback: { at: string; agent: string | null; business_minutes: number; outcome: string } | null = null;
+    let waiting_minutes: number | null = null;
+    if (!answered) {
+      const next = (phone && outByPhone.get(phone)?.find((o) => new Date(o.call_at) > at)) || null;
+      if (next) {
+        const mins = businessMinutesBetween(at, new Date(next.call_at));
+        callback = { at: next.call_at, agent: next.agent_name, business_minutes: Math.round(mins), outcome: next.call_type };
+        status = mins <= SLA_MIN ? 'yellow' : 'red';
+      } else {
+        waiting_minutes = Math.round(businessMinutesBetween(at, now));
+        status = waiting_minutes < SLA_MIN ? 'pending' : 'red';
+      }
+    }
+
+    const ct = ctParts(at);
+    return {
+      id: c.call_sid,
+      at: c.call_at,
+      day: Math.round((Date.UTC(ct.y, ct.m - 1, ct.d) - Date.UTC(y, m - 1, d)) / 86_400_000), // 0 = Monday
+      minute: ct.hh * 60 + ct.mm,  // Central minutes since midnight
+      phone: displayPhone(phone),
+      name: label.name,
+      unit: label.unit,
+      category,
+      source,                      // tenant | prospect | former_tenant | vendor | unknown
+      property,
+      line: c.justcall_line_name,
+      outcome: MISSED.has(c.call_type) ? c.call_type : answered ? 'answered' : c.call_type,
+      duration_seconds: c.duration_seconds,
+      agent: c.agent_name,         // answered by (answered calls) / rang (missed)
+      status,
+      callback,
+      waiting_minutes,
+    };
+  });
+
+  const properties = [...new Set(calls.map((c) => c.property).filter(Boolean) as string[])].sort();
+  return NextResponse.json(
+    { week_start: weekStart, sla_minutes: SLA_MIN, workday: '9:15 AM–5:00 PM CT, Mon–Fri', calls, properties },
+    { headers: { 'Cache-Control': 'private, max-age=30, stale-while-revalidate=60' } },
+  );
+}

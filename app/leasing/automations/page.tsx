@@ -1,15 +1,7 @@
-import { Suspense } from 'react';
-import LeadTimelineDashboard from '../../../components/LeadTimelineDashboard';
+import { redirect } from 'next/navigation';
 
-export const metadata = {
-  title: 'Leasing Automations — Appreciate Dashboard',
-  description: 'Every lead and every touch point, human or automated',
-};
-
-export default function LeasingAutomationsPage() {
-  return (
-    <Suspense fallback={null}>
-      <LeadTimelineDashboard />
-    </Suspense>
-  );
+// Leasing Automations was retired (AppFolio runs lead automations again);
+// old links and Slack alerts land on Lead Lifecycle.
+export default function LeasingAutomationsRedirect() {
+  redirect('/leasing/lifecycle');
 }

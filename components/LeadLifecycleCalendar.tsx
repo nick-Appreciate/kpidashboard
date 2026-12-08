@@ -1,0 +1,263 @@
+'use client';
+
+/**
+ * Lead Lifecycle — weekly calendar of every inbound call.
+ *
+ * Columns are days (Mon–Sun), rows are hours (Central). Each call is a card:
+ *   green   answered
+ *   yellow  missed, called back within 10 workday minutes
+ *   red     missed, no callback within 10 workday minutes
+ *   gray    missed, still inside the 10-minute window
+ * Workday minutes = Mon–Fri 9:15 AM–5:00 PM CT (shaded on the grid).
+ */
+
+import { useEffect, useMemo, useRef, useState } from 'react';
+import useSWR from 'swr';
+import { fetcher } from '../lib/swr';
+
+type Category = 'resident' | 'prospect' | 'other';
+type Status = 'green' | 'yellow' | 'red' | 'pending';
+
+interface Call {
+  id: string; at: string; day: number; minute: number;
+  phone: string; name: string; unit: string | null;
+  category: Category; source: string; property: string | null; line: string | null;
+  outcome: string; duration_seconds: number | null; agent: string | null;
+  status: Status;
+  callback: { at: string; agent: string | null; business_minutes: number; outcome: string } | null;
+  waiting_minutes: number | null;
+}
+interface Resp { week_start: string; sla_minutes: number; workday: string; calls: Call[]; properties: string[] }
+
+const HOUR_PX = 88;
+const CARD_PX = 46;
+const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+
+const STATUS: Record<Status, { label: string; card: string; dot: string }> = {
+  green:   { label: 'Answered',               card: 'bg-emerald-500/15 border-emerald-500/50 text-emerald-50', dot: 'bg-emerald-400' },
+  yellow:  { label: 'Called back ≤ 10 min',   card: 'bg-amber-500/15 border-amber-400/60 text-amber-50',       dot: 'bg-amber-400' },
+  red:     { label: 'No response in 10 min',  card: 'bg-rose-500/15 border-rose-500/60 text-rose-50',          dot: 'bg-rose-400' },
+  pending: { label: 'Waiting (< 10 min)',     card: 'bg-slate-500/15 border-slate-400/50 text-slate-100',     dot: 'bg-slate-400' },
+};
+const CATEGORY: Record<Category, { label: string; chip: string }> = {
+  resident: { label: 'Resident', chip: 'bg-sky-500/20 text-sky-200' },
+  prospect: { label: 'Prospect', chip: 'bg-violet-500/20 text-violet-200' },
+  other:    { label: 'Other',    chip: 'bg-slate-500/25 text-slate-300' },
+};
+const SOURCE_LABEL: Record<string, string> = {
+  tenant: 'Current resident', prospect: 'Prospect', former_tenant: 'Former resident', vendor: 'Vendor', unknown: 'Unknown number',
+};
+
+function addDays(iso: string, n: number) {
+  const d = new Date(`${iso}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+}
+const fmtTime = (iso: string) => new Date(iso).toLocaleTimeString('en-US', { timeZone: 'America/Chicago', hour: 'numeric', minute: '2-digit' });
+const fmtDayTime = (iso: string) => new Date(iso).toLocaleString('en-US', { timeZone: 'America/Chicago', weekday: 'short', hour: 'numeric', minute: '2-digit' });
+const fmtHour = (h: number) => `${((h + 11) % 12) + 1} ${h < 12 ? 'AM' : 'PM'}`;
+const firstName = (n: string | null) => (n || '').split(' ')[0] || '—';
+const mins = (n: number) => (n < 60 ? `${n} min` : `${Math.floor(n / 60)}h ${n % 60}m`);
+
+/** Side-by-side lanes for cards that overlap vertically within one day. */
+function layoutDay(calls: Call[]) {
+  const sorted = [...calls].sort((a, b) => a.minute - b.minute);
+  const placed: { call: Call; top: number; lane: number; lanes: number }[] = [];
+  let cluster: typeof placed = [];
+  let clusterEnd = -1;
+  const laneEnds: number[] = [];
+  const flush = () => { const n = Math.max(1, ...cluster.map((p) => p.lane + 1)); cluster.forEach((p) => (p.lanes = n)); cluster = []; laneEnds.length = 0; };
+  for (const call of sorted) {
+    const top = (call.minute / 60) * HOUR_PX;
+    if (top >= clusterEnd) flush();
+    let lane = laneEnds.findIndex((end) => end <= top);
+    if (lane === -1) { lane = laneEnds.length; laneEnds.push(0); }
+    laneEnds[lane] = top + CARD_PX;
+    const p = { call, top, lane, lanes: 1 };
+    cluster.push(p); placed.push(p);
+    clusterEnd = Math.max(clusterEnd, top + CARD_PX);
+  }
+  flush();
+  return placed;
+}
+
+export default function LeadLifecycleCalendar() {
+  const [week, setWeek] = useState<string | null>(null); // null = this week
+  const [category, setCategory] = useState<'all' | Category>('all');
+  const [property, setProperty] = useState('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | Status>('all');
+  const [selected, setSelected] = useState<Call | null>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+
+  const { data, error, isLoading } = useSWR<Resp>(`/api/admin/lead-lifecycle${week ? `?week=${week}` : ''}`, fetcher, { refreshInterval: 60_000 });
+  const weekStart = data?.week_start ?? week;
+
+  // Open scrolled to the start of the workday.
+  useEffect(() => { if (scrollRef.current) scrollRef.current.scrollTop = 8 * HOUR_PX; }, [data?.week_start]);
+
+  const scoped = useMemo(() => (data?.calls || []).filter((c) =>
+    (property === 'all' || c.property === property) && (category === 'all' || c.category === category)), [data, property, category]);
+  const visible = useMemo(() => scoped.filter((c) => statusFilter === 'all' || c.status === statusFilter), [scoped, statusFilter]);
+
+  const catCounts = useMemo(() => {
+    const base = (data?.calls || []).filter((c) => property === 'all' || c.property === property);
+    return { all: base.length, resident: base.filter((c) => c.category === 'resident').length, prospect: base.filter((c) => c.category === 'prospect').length, other: base.filter((c) => c.category === 'other').length };
+  }, [data, property]);
+  const statusCounts = useMemo(() => {
+    const out: Record<Status, number> = { green: 0, yellow: 0, red: 0, pending: 0 };
+    scoped.forEach((c) => out[c.status]++);
+    return out;
+  }, [scoped]);
+  const responded = statusCounts.green + statusCounts.yellow;
+  const scoredTotal = responded + statusCounts.red;
+
+  const byDay = useMemo(() => DAYS.map((_, i) => layoutDay(visible.filter((c) => c.day === i))), [visible]);
+
+  const today = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Chicago' });
+  const nowMin = (() => { const p = new Date().toLocaleTimeString('en-GB', { timeZone: 'America/Chicago', hour12: false }).split(':'); return +p[0] * 60 + +p[1]; })();
+
+  return (
+    <div className="p-4 md:p-6 space-y-4">
+      {/* Header + filters */}
+      <div className="sticky-header -mx-4 md:-mx-6 px-4 md:px-6 py-3 flex flex-wrap items-center gap-3 border-b border-[var(--glass-border)]">
+        <div className="mr-auto">
+          <h1 className="text-lg font-semibold text-slate-100">Lead Lifecycle</h1>
+          <p className="text-[11px] text-slate-500">Every inbound call · response clock counts only {data?.workday ?? '9:15 AM–5:00 PM CT, Mon–Fri'}</p>
+        </div>
+        <div className="inline-flex items-center gap-1">
+          <button onClick={() => weekStart && setWeek(addDays(weekStart, -7))} className="px-2 py-1 rounded text-xs text-slate-300 hover:bg-white/10" aria-label="Previous week">‹</button>
+          <button onClick={() => setWeek(null)} className="px-2.5 py-1 rounded text-xs text-slate-300 hover:bg-white/10">This week</button>
+          <button onClick={() => weekStart && setWeek(addDays(weekStart, 7))} className="px-2 py-1 rounded text-xs text-slate-300 hover:bg-white/10" aria-label="Next week">›</button>
+          {weekStart && <span className="ml-1 text-xs text-slate-400">{new Date(`${weekStart}T12:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} – {new Date(`${addDays(weekStart, 6)}T12:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}</span>}
+        </div>
+        <select value={property} onChange={(e) => setProperty(e.target.value)} className="dark-select px-2.5 py-1.5 text-xs" aria-label="Property">
+          <option value="all">All properties</option>
+          {(data?.properties || []).map((p) => <option key={p} value={p}>{p}</option>)}
+        </select>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-3">
+        <div className="inline-flex rounded-lg border border-[var(--glass-border)] bg-surface-overlay p-0.5">
+          {(['all', 'resident', 'prospect', 'other'] as const).map((k) => (
+            <button key={k} onClick={() => setCategory(k)}
+              className={`px-2.5 py-1 rounded text-xs font-medium ${category === k ? 'bg-accent/20 text-accent-light' : 'text-slate-400 hover:text-slate-200'}`}>
+              {k === 'all' ? 'All' : CATEGORY[k].label} <span className="opacity-60">{catCounts[k]}</span>
+            </button>
+          ))}
+        </div>
+        <div className="flex flex-wrap items-center gap-1 text-[11px]">
+          <button onClick={() => setStatusFilter('all')} className={`px-2 py-0.5 rounded ${statusFilter === 'all' ? 'bg-white/10 text-slate-100' : 'text-slate-400 hover:text-slate-200'}`}>All outcomes</button>
+          {(Object.keys(STATUS) as Status[]).map((s) => (
+            <button key={s} onClick={() => setStatusFilter(statusFilter === s ? 'all' : s)}
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded ${statusFilter === s ? 'bg-white/10 text-slate-100' : 'text-slate-400 hover:text-slate-200'}`}>
+              <span className={`w-2 h-2 rounded-full ${STATUS[s].dot}`} />{STATUS[s].label} <span className="opacity-60">{statusCounts[s]}</span>
+            </button>
+          ))}
+        </div>
+        {scoredTotal > 0 && (
+          <span className="ml-auto text-[11px] text-slate-400">
+            Responded within 10 min: <span className="text-slate-100 font-medium">{Math.round((100 * responded) / scoredTotal)}%</span> ({responded}/{scoredTotal})
+          </span>
+        )}
+      </div>
+
+      {error && <div className="text-rose-300 text-sm">Failed to load calls.</div>}
+
+      {/* Calendar */}
+      <div ref={scrollRef} className="glass-card overflow-auto max-h-[75vh] relative">
+        <div className="min-w-[980px]">
+          <div className="sticky top-0 z-10 grid grid-cols-[56px_repeat(7,minmax(0,1fr))] bg-[var(--surface-base,#0b1120)] border-b border-[var(--glass-border)]">
+            <div />
+            {DAYS.map((d, i) => {
+              const iso = weekStart ? addDays(weekStart, i) : '';
+              const n = (byDay[i] || []).length;
+              return (
+                <div key={d} className={`px-2 py-2 text-xs border-l border-[var(--glass-border)] ${iso === today ? 'text-accent-light' : 'text-slate-300'}`}>
+                  <span className="font-medium">{d}</span>{' '}
+                  <span className="text-slate-500">{iso && new Date(`${iso}T12:00:00Z`).getUTCDate()}</span>
+                  <span className="float-right text-slate-500">{n} call{n === 1 ? '' : 's'}</span>
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="grid grid-cols-[56px_repeat(7,minmax(0,1fr))] relative" style={{ height: 24 * HOUR_PX }}>
+            {/* Hour labels */}
+            <div className="relative">
+              {Array.from({ length: 24 }, (_, h) => (
+                <div key={h} className="absolute right-2 text-[10px] text-slate-500 -translate-y-1/2" style={{ top: h * HOUR_PX }}>{h ? fmtHour(h) : ''}</div>
+              ))}
+            </div>
+            {DAYS.map((d, i) => {
+              const iso = weekStart ? addDays(weekStart, i) : '';
+              const weekday = i < 5;
+              return (
+                <div key={d} className="relative border-l border-[var(--glass-border)]">
+                  {/* hour lines */}
+                  {Array.from({ length: 24 }, (_, h) => <div key={h} className="absolute inset-x-0 border-t border-white/5" style={{ top: h * HOUR_PX }} />)}
+                  {/* workday shading 9:15–5:00 */}
+                  {weekday && <div className="absolute inset-x-0 bg-white/[0.035]" style={{ top: (555 / 60) * HOUR_PX, height: ((1020 - 555) / 60) * HOUR_PX }} />}
+                  {/* now line */}
+                  {iso === today && <div className="absolute inset-x-0 border-t-2 border-rose-400/70 z-[5]" style={{ top: (nowMin / 60) * HOUR_PX }} />}
+                  {(byDay[i] || []).map(({ call, top, lane, lanes }) => {
+                    const st = STATUS[call.status];
+                    return (
+                      <button key={call.id} onClick={() => setSelected(call)}
+                        title={`${call.name} · ${fmtTime(call.at)}`}
+                        className={`absolute rounded-md border px-1.5 py-1 text-left overflow-hidden hover:z-[6] hover:ring-1 hover:ring-white/40 ${st.card}`}
+                        style={{ top, height: CARD_PX - 2, left: `calc(${(100 * lane) / lanes}% + 2px)`, width: `calc(${100 / lanes}% - 4px)` }}>
+                        <div className="flex items-center gap-1 text-[10px] leading-tight">
+                          <span className="font-semibold">{fmtTime(call.at)}</span>
+                          <span className={`px-1 rounded text-[9px] ${CATEGORY[call.category].chip}`}>{CATEGORY[call.category].label[0]}</span>
+                          <span className="truncate">{call.name}{call.unit ? ` · ${call.unit}` : ''}</span>
+                        </div>
+                        <div className="text-[10px] leading-tight opacity-80 truncate">
+                          {call.status === 'green' ? `✓ ${firstName(call.agent)}`
+                            : call.callback ? `↩ ${firstName(call.callback.agent)} · ${mins(call.callback.business_minutes)}`
+                            : call.status === 'pending' ? `Missed · ${call.waiting_minutes} min so far` : 'Missed · no callback'}
+                        </div>
+                        <div className="text-[9px] leading-tight opacity-60 truncate">{call.property || call.line || ''}</div>
+                      </button>
+                    );
+                  })}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+        {isLoading && <div className="absolute inset-0 flex items-center justify-center text-xs text-slate-400">Loading calls…</div>}
+      </div>
+
+      {/* Detail drawer */}
+      {selected && (
+        <div className="fixed inset-0 z-40 flex justify-end bg-black/40" onClick={() => setSelected(null)}>
+          <div className="w-full max-w-sm h-full glass-card rounded-none p-5 overflow-auto" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <div className="text-base font-semibold text-slate-100">{selected.name}</div>
+                <div className="text-xs text-slate-400">{selected.phone}</div>
+              </div>
+              <button onClick={() => setSelected(null)} className="text-slate-400 hover:text-slate-100 text-lg leading-none" aria-label="Close">×</button>
+            </div>
+            <div className={`mt-3 inline-flex items-center gap-1.5 px-2 py-1 rounded border text-xs ${STATUS[selected.status].card}`}>
+              <span className={`w-2 h-2 rounded-full ${STATUS[selected.status].dot}`} />{STATUS[selected.status].label}
+            </div>
+            <dl className="mt-4 grid grid-cols-[110px_1fr] gap-y-2 text-xs">
+              <dt className="text-slate-500">Caller</dt><dd className="text-slate-200">{SOURCE_LABEL[selected.source] || selected.source}</dd>
+              <dt className="text-slate-500">Property</dt><dd className="text-slate-200">{selected.property || '—'}{selected.unit ? ` · ${selected.unit}` : ''}</dd>
+              <dt className="text-slate-500">Called</dt><dd className="text-slate-200">{fmtDayTime(selected.at)} on {selected.line || 'JustCall'}</dd>
+              <dt className="text-slate-500">Outcome</dt><dd className="text-slate-200 capitalize">{selected.outcome}{selected.duration_seconds && selected.outcome === 'answered' ? ` · ${Math.round(selected.duration_seconds / 60)} min` : ''}</dd>
+              <dt className="text-slate-500">{selected.outcome === 'answered' ? 'Answered by' : 'Rang'}</dt><dd className="text-slate-200">{selected.agent || '—'}</dd>
+              {selected.outcome !== 'answered' && (<>
+                <dt className="text-slate-500">Callback</dt>
+                <dd className="text-slate-200">{selected.callback
+                  ? `${selected.callback.agent || 'Someone'} at ${fmtDayTime(selected.callback.at)} (${selected.callback.outcome}) — ${mins(selected.callback.business_minutes)} of workday time`
+                  : `None yet — ${mins(selected.waiting_minutes ?? 0)} of workday time so far`}</dd>
+              </>)}
+            </dl>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

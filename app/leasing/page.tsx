@@ -5,7 +5,7 @@ export const metadata = {
   description: 'Leasing inquiry-funnel analytics',
 };
 
-// Leasing → Overview: the inquiry-funnel charts. Sibling views (Leasing Automations,
+// Leasing → Overview: the inquiry-funnel charts. Sibling views (Lead Lifecycle,
 // Renewals, Coverage, Publishing, Sources) are their own pages under the
 // Leasing section in the sidebar.
 export default function LeasingOverviewPage() {
