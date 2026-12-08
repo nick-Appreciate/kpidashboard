@@ -14,6 +14,8 @@
  *             pending missed, no callback yet, and fewer than 10 workday
  *                     minutes have elapsed (still has time)
  *   Workday minutes = Mon–Fri 9:15 AM–5:00 PM Central (lib/businessMinutes).
+ *   group_*   repeat calls from one number within an hour of its first call;
+ *             metrics count each group once (group_status), cards show each call.
  *   A callback = any outgoing call attempt to the same number after the
  *   missed call (answered or not — the attempt is the response).
  */
@@ -142,13 +144,52 @@ export async function GET(request: NextRequest) {
       status,
       callback,
       waiting_minutes,
+      phone_norm: phone,
+      group_id: c.call_sid,        // filled in below
+      group_size: 1,
+      group_status: status as Status,
     };
   });
+
+  // Group repeat calls: calls from the same number within an hour of that
+  // caller's first call count once in the metrics (each still gets its own
+  // card). A group is green if any call in it was answered; otherwise it's
+  // scored from its FIRST call to the first callback after it.
+  const byPhone = new Map<string, typeof calls>();
+  for (const c of calls) {
+    if (!c.phone_norm) continue;
+    if (!byPhone.has(c.phone_norm)) byPhone.set(c.phone_norm, []);
+    byPhone.get(c.phone_norm)!.push(c);
+  }
+  for (const [phone, list] of byPhone) {
+    list.sort((a, b) => a.at.localeCompare(b.at));
+    let group: typeof calls = [];
+    const close = () => {
+      if (!group.length) return;
+      const first = group[0];
+      const start = new Date(first.at);
+      let gs: Status;
+      if (group.some((g) => g.status === 'green')) gs = 'green';
+      else {
+        const next = outByPhone.get(phone)?.find((o) => new Date(o.call_at) > start);
+        if (next) gs = businessMinutesBetween(start, new Date(next.call_at)) <= SLA_MIN ? 'yellow' : 'red';
+        else gs = businessMinutesBetween(start, now) < SLA_MIN ? 'pending' : 'red';
+      }
+      for (const g of group) { g.group_id = first.id; g.group_size = group.length; g.group_status = gs; }
+      group = [];
+    };
+    for (const c of list) {
+      if (group.length && new Date(c.at).getTime() - new Date(group[0].at).getTime() > 3600_000) close();
+      group.push(c);
+    }
+    close();
+  }
 
   const properties = [...new Set(calls.map((c) => c.property).filter(Boolean) as string[])].sort();
   const lines = [...new Set(calls.map((c) => c.line).filter(Boolean) as string[])].sort();
   return NextResponse.json(
-    { week_start: weekStart, sla_minutes: SLA_MIN, workday: '9:15 AM–5:00 PM CT, Mon–Fri', calls, properties, lines },
+    { week_start: weekStart, sla_minutes: SLA_MIN, workday: '9:15 AM–5:00 PM CT, Mon–Fri',
+      calls: calls.map(({ phone_norm, ...rest }) => rest), properties, lines },
     { headers: { 'Cache-Control': 'private, max-age=30, stale-while-revalidate=60' } },
   );
 }

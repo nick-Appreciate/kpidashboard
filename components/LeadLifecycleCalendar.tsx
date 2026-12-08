@@ -26,6 +26,7 @@ interface Call {
   status: Status;
   callback: { at: string; agent: string | null; business_minutes: number; outcome: string } | null;
   waiting_minutes: number | null;
+  group_id: string; group_size: number; group_status: Status;
 }
 interface Resp { week_start: string; sla_minutes: number; workday: string; calls: Call[]; properties: string[]; lines: string[] }
 
@@ -97,15 +98,18 @@ export default function LeadLifecycleCalendar() {
 
   const scoped = useMemo(() => (data?.calls || []).filter((c) =>
     (property === 'all' || c.property === property) && (line === 'all' || c.line === line) && (category === 'all' || c.category === category)), [data, property, line, category]);
-  const visible = useMemo(() => scoped.filter((c) => statusFilter === 'all' || c.status === statusFilter), [scoped, statusFilter]);
+  // Status filter matches the metric (the caller's group outcome) so the counts and cards agree.
+  const visible = useMemo(() => scoped.filter((c) => statusFilter === 'all' || c.group_status === statusFilter), [scoped, statusFilter]);
 
   const catCounts = useMemo(() => {
     const base = (data?.calls || []).filter((c) => (property === 'all' || c.property === property) && (line === 'all' || c.line === line));
-    return { all: base.length, resident: base.filter((c) => c.category === 'resident').length, prospect: base.filter((c) => c.category === 'prospect').length, other: base.filter((c) => c.category === 'other').length };
+    const groups = (list: Call[]) => new Set(list.map((c) => c.group_id)).size;
+    return { all: groups(base), resident: groups(base.filter((c) => c.category === 'resident')), prospect: groups(base.filter((c) => c.category === 'prospect')), other: groups(base.filter((c) => c.category === 'other')) };
   }, [data, property, line]);
   const statusCounts = useMemo(() => {
     const out: Record<Status, number> = { green: 0, yellow: 0, red: 0, pending: 0 };
-    scoped.forEach((c) => out[c.status]++);
+    const seen = new Set<string>();
+    scoped.forEach((c) => { if (!seen.has(c.group_id)) { seen.add(c.group_id); out[c.group_status]++; } });
     return out;
   }, [scoped]);
   const responded = statusCounts.green + statusCounts.yellow;
@@ -130,7 +134,7 @@ export default function LeadLifecycleCalendar() {
       <div className="sticky-header -mx-4 md:-mx-6 px-4 md:px-6 py-3 flex flex-wrap items-center gap-3 border-b border-[var(--glass-border)]">
         <div className="mr-auto">
           <h1 className="text-lg font-semibold text-slate-100">Lead Lifecycle</h1>
-          <p className="text-[11px] text-slate-500">Every inbound call · response clock counts only {data?.workday ?? '9:15 AM–5:00 PM CT, Mon–Fri'}</p>
+          <p className="text-[11px] text-slate-500">Every inbound call · response clock counts only {data?.workday ?? '9:15 AM–5:00 PM CT, Mon–Fri'} · repeat calls from one number within an hour count once</p>
         </div>
         <div className="inline-flex items-center gap-1">
           <button onClick={() => weekStart && setWeek(addDays(weekStart, -7))} className="px-2 py-1 rounded text-xs text-slate-300 hover:bg-white/10" aria-label="Previous week">‹</button>
@@ -168,7 +172,7 @@ export default function LeadLifecycleCalendar() {
         </div>
         {scoredTotal > 0 && (
           <span className="ml-auto text-[11px] text-slate-400">
-            Responded within 10 min: <span className="text-slate-100 font-medium">{Math.round((100 * responded) / scoredTotal)}%</span> ({responded}/{scoredTotal})
+            Callers responded to within 10 min: <span className="text-slate-100 font-medium">{Math.round((100 * responded) / scoredTotal)}%</span> ({responded}/{scoredTotal})
           </span>
         )}
       </div>
@@ -222,6 +226,7 @@ export default function LeadLifecycleCalendar() {
                           <span className="font-semibold">{fmtTime(call.at)}</span>
                           <span className={`px-1 rounded text-[9px] ${CATEGORY[call.category].chip}`}>{CATEGORY[call.category].label[0]}</span>
                           <span className="truncate">{call.name}{call.unit ? ` · ${call.unit}` : ''}</span>
+                          {call.group_size > 1 && <span className="ml-auto shrink-0 px-1 rounded bg-white/15 text-[9px]" title={`${call.group_size} calls within an hour — counted once`}>×{call.group_size}</span>}
                         </div>
                         <div className="text-[10px] leading-tight opacity-80 truncate">
                           {call.status === 'green' ? `✓ ${firstName(call.agent)}`
@@ -265,6 +270,10 @@ export default function LeadLifecycleCalendar() {
                 <dd className="text-slate-200">{selected.callback
                   ? `${selected.callback.agent || 'Someone'} at ${fmtDayTime(selected.callback.at)} (${selected.callback.outcome}) — ${mins(selected.callback.business_minutes)} of workday time`
                   : `None yet — ${mins(selected.waiting_minutes ?? 0)} of workday time so far`}</dd>
+              </>)}
+              {selected.group_size > 1 && (<>
+                <dt className="text-slate-500">Repeat calls</dt>
+                <dd className="text-slate-200">{selected.group_size} calls from this number within an hour — counted once in the metrics as <span className="inline-flex items-center gap-1"><span className={`w-2 h-2 rounded-full ${STATUS[selected.group_status].dot}`} />{STATUS[selected.group_status].label.toLowerCase()}</span></dd>
               </>)}
             </dl>
           </div>
