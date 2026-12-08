@@ -113,6 +113,43 @@ async function fetchInventory(): Promise<any> {
   return { numbers, users };
 }
 
+// JustCall AI (transcript + summary) → public.justcall_call_ai.
+// Invoke: ?only=ai — works through justcall_call_ai_todo, newest first,
+// paced for JustCall's 30 req/min burst limit (shared with other jobs).
+async function syncCallAi(limit = 25): Promise<Record<string, number>> {
+  const headers = { 'Authorization': `${jcKey}:${jcSecret}`, 'Accept': 'application/json' };
+  const { data: todo, error } = await supabase.from('justcall_call_ai_todo')
+    .select('id').order('call_at', { ascending: false }).limit(limit);
+  if (error) throw new Error(`todo: ${error.message}`);
+  const tally: Record<string, number> = { ready: 0, empty: 0, error: 0 };
+  const deadline = Date.now() + 110_000;
+  for (const row of todo || []) {
+    if (Date.now() > deadline) { tally.stopped_at_time_budget = 1; break; }
+    const res = await fetch(`https://api.justcall.io/v2.1/calls_ai/${encodeURIComponent(row.id)}?fetch_transcription=true&fetch_summary=true&fetch_action_items=false&fetch_ai_insights=false&fetch_smart_chapters=false`, { headers });
+    if (res.status === 429) { tally.rate_limited = 1; break; }
+    const burst = Number(res.headers.get('x-rate-limit-burst-remaining'));
+    let body: any = null;
+    try { body = await res.json(); } catch { /* non-JSON */ }
+    const d = body?.data ?? body;
+    const { data: prev } = await supabase.from('justcall_call_ai').select('attempts').eq('call_id', row.id).maybeSingle();
+    const attempts = (prev?.attempts ?? 0) + 1;
+    let rec: Record<string, unknown>;
+    if (res.ok && Array.isArray(d?.call_transcription) && d.call_transcription.length) {
+      rec = { status: 'ready', transcript: d.call_transcription, summary: d.call_summary || null, customer_sentiment: d.customer_sentiment || null, last_error: null };
+    } else if (res.ok || res.status === 404) {
+      rec = { status: 'empty', last_error: res.ok ? 'no transcript yet' : 'not found' };
+    } else {
+      rec = { status: 'error', last_error: `${res.status}: ${JSON.stringify(body).slice(0, 200)}` };
+    }
+    tally[rec.status as string]++;
+    const { error: upErr } = await supabase.from('justcall_call_ai').upsert({ call_id: row.id, attempts, fetched_at: new Date().toISOString(), ...rec }, { onConflict: 'call_id' });
+    if (upErr) throw new Error(`upsert: ${upErr.message}`);
+    if (Number.isFinite(burst) && burst < 6) await new Promise((r) => setTimeout(r, 20_000));
+    else await new Promise((r) => setTimeout(r, 2200));
+  }
+  return tally;
+}
+
 Deno.serve(async (req: Request) => {
   try {
     if (!jcKey || !jcSecret) {
@@ -123,6 +160,11 @@ Deno.serve(async (req: Request) => {
     }
 
     const url = new URL(req.url);
+
+    if (url.searchParams.get('only') === 'ai') {
+      const tally = await syncCallAi();
+      return new Response(JSON.stringify({ success: true, ai: tally }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
 
     if (url.searchParams.get('probe') === 'inventory') {
       const inv = await fetchInventory();

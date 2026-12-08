@@ -25,9 +25,11 @@ interface Call {
   category: Category; source: string; property: string | null; line: string | null;
   outcome: string; duration_seconds: number | null; agent: string | null;
   status: Status;
-  callback: { at: string; agent: string | null; business_minutes: number; outcome: string } | null;
+  callback: { at: string; agent: string | null; business_minutes: number; outcome: string; jc_id: string } | null;
+  jc_id: string; has_transcript: boolean;
   waiting_minutes: number | null;
   group_id: string; group_size: number; group_status: Status;
+  reached: { at: string; agent: string | null } | null;
 }
 interface Resp { week_start: string; sla_minutes: number; workday: string; calls: Call[]; properties: string[]; lines: string[] }
 
@@ -230,10 +232,12 @@ export default function LeadLifecycleCalendar() {
                           <span className="font-semibold">{fmtTime(call.at)}</span>
                           <span className={`px-1 rounded text-[9px] ${CATEGORY[call.category].chip}`}>{CATEGORY[call.category].label[0]}</span>
                           <span className="truncate">{call.name}{call.unit ? ` · ${call.unit}` : ''}</span>
+                          {call.has_transcript && <span className="shrink-0 text-[9px] opacity-70" title="Transcript available">📝</span>}
                           {call.group_size > 1 && <span className="ml-auto shrink-0 px-1 rounded bg-white/15 text-[9px]" title={`${call.group_size} calls within an hour — counted once`}>×{call.group_size}</span>}
                         </div>
                         <div className="text-[10px] leading-tight opacity-80 truncate">
-                          {call.status === 'green' ? `✓ ${firstName(call.agent)}`
+                          {call.reached ? `✓ Reached on next call · ${firstName(call.reached.agent)}`
+                            : call.status === 'green' ? `✓ ${firstName(call.agent)}`
                             : call.callback ? `↩ ${firstName(call.callback.agent)} · ${mins(call.callback.business_minutes)}`
                             : call.status === 'pending' ? `Missed · ${call.waiting_minutes} min so far` : '✕ Never called back'}
                         </div>
@@ -269,7 +273,11 @@ export default function LeadLifecycleCalendar() {
               <dt className="text-slate-500">Called</dt><dd className="text-slate-200">{fmtDayTime(selected.at)} on {selected.line || 'JustCall'}</dd>
               <dt className="text-slate-500">Outcome</dt><dd className="text-slate-200 capitalize">{selected.outcome}{selected.duration_seconds && selected.outcome === 'answered' ? ` · ${Math.round(selected.duration_seconds / 60)} min` : ''}</dd>
               <dt className="text-slate-500">{selected.outcome === 'answered' ? 'Answered by' : 'Rang'}</dt><dd className="text-slate-200">{selected.agent || '—'}</dd>
-              {selected.outcome !== 'answered' && (<>
+              {selected.reached && (<>
+                <dt className="text-slate-500">Reached</dt>
+                <dd className="text-slate-200">Called again at {fmtDayTime(selected.reached.at)} — answered by {selected.reached.agent || 'someone'}</dd>
+              </>)}
+              {selected.outcome !== 'answered' && !selected.reached && (<>
                 <dt className="text-slate-500">Callback</dt>
                 <dd className="text-slate-200">{selected.callback
                   ? `${selected.callback.agent || 'Someone'} at ${fmtDayTime(selected.callback.at)} (${selected.callback.outcome}) — ${mins(selected.callback.business_minutes)} of workday time`
@@ -280,7 +288,44 @@ export default function LeadLifecycleCalendar() {
                 <dd className="text-slate-200">{selected.group_size} calls from this number within an hour — counted once in the metrics as <span className="inline-flex items-center gap-1"><span className={`w-2 h-2 rounded-full ${STATUS[selected.group_status].dot}`} />{STATUS[selected.group_status].label.toLowerCase()}</span></dd>
               </>)}
             </dl>
+            {selected.outcome === 'answered' || selected.outcome === 'voicemail'
+              ? <Transcript id={selected.jc_id} title={selected.outcome === 'voicemail' ? 'Voicemail' : 'Call transcript'} />
+              : null}
+            {selected.callback && selected.callback.outcome === 'answered' && <Transcript id={selected.callback.jc_id} title="Callback transcript" />}
           </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+interface TranscriptResp { status: string; summary: string | null; sentiment: string | null; lines: { speaker: string; text: string; start: number | null }[] }
+
+function Transcript({ id, title }: { id: string; title: string }) {
+  const { data, isLoading } = useSWR<TranscriptResp>(`/api/admin/lead-lifecycle/transcript?id=${id}`, fetcher);
+  const ts = (n: number | null) => (n == null ? '' : `${Math.floor(n / 60)}:${String(Math.floor(n % 60)).padStart(2, '0')}`);
+  return (
+    <div className="mt-5">
+      <div className="flex items-center gap-2 text-xs font-medium text-slate-300">
+        {title}
+        {data?.sentiment && <span className="px-1.5 py-0.5 rounded bg-white/10 text-[10px] text-slate-300">{data.sentiment}</span>}
+      </div>
+      {isLoading && <div className="mt-2 text-[11px] text-slate-500">Loading…</div>}
+      {data && !data.lines.length && (
+        <div className="mt-2 text-[11px] text-slate-500">
+          {data.status === 'missing' || data.status === 'empty' ? 'Transcript not available yet — JustCall usually has it within ~30 minutes of the call.' : 'No transcript for this call.'}
+        </div>
+      )}
+      {data?.summary && <p className="mt-2 text-[11px] text-slate-300 bg-white/5 rounded p-2">{data.summary}</p>}
+      {!!data?.lines.length && (
+        <div className="mt-2 space-y-1.5 max-h-[45vh] overflow-auto pr-1">
+          {data.lines.map((l, i) => (
+            <div key={i} className="text-[11px] leading-snug">
+              <span className="text-slate-500 mr-1 tabular-nums">{ts(l.start)}</span>
+              <span className="font-medium text-slate-300">{l.speaker}:</span>{' '}
+              <span className="text-slate-200">{l.text}</span>
+            </div>
+          ))}
         </div>
       )}
     </div>
