@@ -122,6 +122,7 @@ export default function LeadLifecycleCalendar() {
   const [line, setLine] = useState('all');
   const [statusFilter, setStatusFilter] = useState<'all' | Status>('all');
   const [selected, setSelected] = useState<Call | null>(null);
+  const [showOtherOpen, setShowOtherOpen] = useState(false); // "Other" callers hidden from Open items by default
   const scrollRef = useRef<HTMLDivElement>(null);
 
   const { data, error, isLoading } = useSWR<Resp>(`/api/admin/lead-lifecycle${end ? `?end=${end}` : ''}`, fetcher, { refreshInterval: 20_000, revalidateOnFocus: true });
@@ -171,6 +172,7 @@ export default function LeadLifecycleCalendar() {
     for (const list of groups.values()) {
       const first = list.reduce((a, b) => (a.at < b.at ? a : b));
       if (first.group_status !== 'red' && first.group_status !== 'pending') continue;
+      if (first.category === 'other' && !showOtherOpen && category !== 'other') continue;
       const last = list.reduce((a, b) => (a.at > b.at ? a : b));
       const reachedLater = all.some((c) => c.phone === first.phone && c.at > last.at && c.status === 'green');
       if (!reachedLater) out.push({ first, last, calls: list });
@@ -178,7 +180,7 @@ export default function LeadLifecycleCalendar() {
     // Prospects first (they're the leads we lose), then residents, then other; longest waiting first within each.
     const rank: Record<Category, number> = { prospect: 0, resident: 1, other: 2 };
     return out.sort((a, b) => rank[a.first.category] - rank[b.first.category] || a.first.at.localeCompare(b.first.at));
-  }, [scoped, data]);
+  }, [scoped, data, showOtherOpen, category]);
   const inWorkday = (() => { const p = ctParts(new Date(tick)); const m = p.hh * 60 + p.mm; return p.dow > 0 && p.dow < 6 && m >= WORKDAY_START_MIN && m < WORKDAY_END_MIN; })();
   const clock = (fromIso: string) => {
     const secs = Math.floor(businessMinutesBetween(new Date(fromIso), new Date(tick)) * 60);
@@ -321,6 +323,12 @@ export default function LeadLifecycleCalendar() {
           <span className="text-[11px] text-slate-400">{openItems.length}</span>
           <span className={`ml-auto text-[10px] ${inWorkday ? 'text-emerald-300' : 'text-slate-500'}`}>{inWorkday ? 'clock running' : 'clock paused · after hours'}</span>
         </div>
+        {category !== 'other' && (
+          <label className="flex items-center gap-1.5 px-3 py-1.5 border-b border-white/5 text-[10px] text-slate-400 cursor-pointer select-none">
+            <input type="checkbox" checked={showOtherOpen} onChange={(e) => setShowOtherOpen(e.target.checked)} className="accent-current h-3 w-3" />
+            Show “Other” callers (vendors, unknown non-leasing numbers)
+          </label>
+        )}
         {!openItems.length && <div className="p-4 text-xs text-slate-500">Nothing open — every caller in these 5 days has been answered or called back.</div>}
         <ul className="divide-y divide-white/5">
           {openItems.map(({ first, last, calls }) => {

@@ -9,6 +9,8 @@
  *   orange  late callback, or only reached later (text / their next call)
  *   red     no contact of any kind since they called
  * Callers still inside their 10-minute window are left out until they resolve.
+ * Weekdays only: each caller is dated by the workday their response clock starts
+ * (after-5 PM and weekend calls roll to the next weekday), matching the timers.
  * Follows the calendar's category / property / line filters.
  */
 
@@ -42,7 +44,11 @@ export default function LeadResponseTrend({ category, property, line }: { catego
   const rows = useMemo(() => {
     if (!data) return [];
     const byDay = new Map<string, { green: number; orange: number; red: number }>();
-    for (let i = 0; addDays(data.range_start, i) <= data.range_end; i++) byDay.set(addDays(data.range_start, i), { green: 0, orange: 0, red: 0 });
+    for (let i = 0; addDays(data.range_start, i) <= data.range_end; i++) {
+      const d = addDays(data.range_start, i);
+      const dow = new Date(`${d}T12:00:00Z`).getUTCDay();
+      if (dow !== 0 && dow !== 6) byDay.set(d, { green: 0, orange: 0, red: 0 });
+    }
     for (const g of data.groups) {
       if ((category !== 'all' && g.category !== category) || (property !== 'all' && g.property !== property) || (line !== 'all' && g.line !== line)) continue;
       const b = byDay.get(g.date); if (!b) continue;
@@ -83,7 +89,7 @@ export default function LeadResponseTrend({ category, property, line }: { catego
         <div className="mr-auto">
           <h2 className="text-sm font-semibold text-slate-100">Responsiveness by day</h2>
           <p className="text-[11px] text-slate-500">
-            % of callers each day · follows the filters above · {days}-day totals:{' '}
+            % of callers per workday (weekend &amp; after-5 PM calls count on the next weekday, when their clock starts) · follows the filters above · {days}-day totals:{' '}
             <span style={{ color: CHART_COLORS.emerald }}>{pct(totals.green)} reached ≤ 10 min</span> ·{' '}
             <span style={{ color: CHART_COLORS.orange }}>{pct(totals.orange)} late</span> ·{' '}
             <span style={{ color: CHART_COLORS.rose }}>{pct(totals.red)} no contact</span>{' '}

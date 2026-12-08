@@ -28,7 +28,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requirePage } from '../../../../lib/auth';
 import { fetchAllRows } from '../../../../lib/supabase-paging';
-import { businessMinutesBetween, ctParts, ctToUtc } from '../../../../lib/businessMinutes';
+import { businessMinutesBetween, ctParts, ctToUtc, WORKDAY_END_MIN } from '../../../../lib/businessMinutes';
 
 export const dynamic = 'force-dynamic';
 
@@ -58,6 +58,16 @@ function splitLabel(label: string, source: string) {
 
 function addDaysIso(iso: string, n: number) {
   const d = new Date(`${iso}T12:00:00Z`); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10);
+}
+
+function clockStartDay(iso: string, minute: number) {
+  const dow = (x: string) => new Date(`${x}T12:00:00Z`).getUTCDay();
+  let day = iso;
+  if (dow(day) === 0 || dow(day) === 6 || minute >= WORKDAY_END_MIN) {
+    day = addDaysIso(day, 1);
+    while (dow(day) === 0 || dow(day) === 6) day = addDaysIso(day, 1);
+  }
+  return day;
 }
 
 export async function GET(request: NextRequest) {
@@ -246,9 +256,11 @@ export async function GET(request: NextRequest) {
   }
 
   if (trend) {
-    // One row per caller group (repeat calls within an hour count once), dated by its first call.
+    // One row per caller group (repeat calls within an hour count once), dated by the
+    // workday its response clock starts on: a weekday call before 5 PM counts that day;
+    // after 5 PM or on a weekend it rolls to the next weekday (same rule as the timers).
     const groups = calls.filter((c) => c.group_id === c.id).map((c) => ({
-      date: addDaysIso(rangeStart, c.day), category: c.category, property: c.property, line: c.line, status: c.group_status,
+      date: clockStartDay(addDaysIso(rangeStart, c.day), c.minute), category: c.category, property: c.property, line: c.line, status: c.group_status,
     }));
     return NextResponse.json({ range_start: rangeStart, range_end: rangeEnd, groups },
       { headers: { 'Cache-Control': 'private, max-age=60, stale-while-revalidate=120' } });
