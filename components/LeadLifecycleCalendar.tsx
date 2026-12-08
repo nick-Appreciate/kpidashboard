@@ -282,7 +282,7 @@ export default function LeadLifecycleCalendar() {
       </div>
 
       {/* Open items — live */}
-      <aside className="glass-card xl:w-80 shrink-0 max-h-[75vh] overflow-auto">
+      <aside className="glass-card order-first xl:order-none xl:w-80 shrink-0 max-h-[40vh] xl:max-h-[75vh] overflow-auto">
         <div className="sticky top-0 z-10 px-3 py-2 border-b border-[var(--glass-border)] bg-[var(--surface-base,#0b1120)] flex items-center gap-2">
           <span className="relative flex h-2 w-2"><span className="absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-60 animate-ping" /><span className="relative inline-flex h-2 w-2 rounded-full bg-rose-500" /></span>
           <span className="text-xs font-semibold text-slate-100">Open items</span>
