@@ -10,7 +10,8 @@
  *             AppFolio-derived contact list that names numbers in JustCall.
  *   status    green   answered
  *             yellow  missed, but we called back within 10 workday minutes
- *             red     missed and no callback within 10 workday minutes
+ *             late    missed, called back — but after 10 workday minutes
+ *             red     missed and never called back
  *             pending missed, no callback yet, and fewer than 10 workday
  *                     minutes have elapsed (still has time)
  *   Workday minutes = Mon–Fri 9:15 AM–5:00 PM Central (lib/businessMinutes).
@@ -31,7 +32,7 @@ const SLA_MIN = 10;
 const MISSED = new Set(['missed', 'voicemail', 'abandoned']);
 
 type Category = 'resident' | 'prospect' | 'other';
-type Status = 'green' | 'yellow' | 'red' | 'pending';
+type Status = 'green' | 'yellow' | 'late' | 'red' | 'pending';
 
 interface CallRow {
   call_sid: string; contact_number_norm: string | null; contact_number: string | null; contact_name: string | null;
@@ -118,7 +119,7 @@ export async function GET(request: NextRequest) {
       if (next) {
         const mins = businessMinutesBetween(at, new Date(next.call_at));
         callback = { at: next.call_at, agent: next.agent_name, business_minutes: Math.round(mins), outcome: next.call_type };
-        status = mins <= SLA_MIN ? 'yellow' : 'red';
+        status = mins <= SLA_MIN ? 'yellow' : 'late';
       } else {
         waiting_minutes = Math.round(businessMinutesBetween(at, now));
         status = waiting_minutes < SLA_MIN ? 'pending' : 'red';
@@ -172,7 +173,7 @@ export async function GET(request: NextRequest) {
       if (group.some((g) => g.status === 'green')) gs = 'green';
       else {
         const next = outByPhone.get(phone)?.find((o) => new Date(o.call_at) > start);
-        if (next) gs = businessMinutesBetween(start, new Date(next.call_at)) <= SLA_MIN ? 'yellow' : 'red';
+        if (next) gs = businessMinutesBetween(start, new Date(next.call_at)) <= SLA_MIN ? 'yellow' : 'late';
         else gs = businessMinutesBetween(start, now) < SLA_MIN ? 'pending' : 'red';
       }
       for (const g of group) { g.group_id = first.id; g.group_size = group.length; g.group_status = gs; }

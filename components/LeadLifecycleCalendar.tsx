@@ -6,7 +6,8 @@
  * Columns are days (Mon–Sun), rows are hours (Central). Each call is a card:
  *   green   answered
  *   yellow  missed, called back within 10 workday minutes
- *   red     missed, no callback within 10 workday minutes
+ *   orange  missed, called back after 10 workday minutes
+ *   red     missed, never called back
  *   gray    missed, still inside the 10-minute window
  * Workday minutes = Mon–Fri 9:15 AM–5:00 PM CT (shaded on the grid).
  */
@@ -16,7 +17,7 @@ import useSWR from 'swr';
 import { fetcher } from '../lib/swr';
 
 type Category = 'resident' | 'prospect' | 'other';
-type Status = 'green' | 'yellow' | 'red' | 'pending';
+type Status = 'green' | 'yellow' | 'late' | 'red' | 'pending';
 
 interface Call {
   id: string; at: string; day: number; minute: number;
@@ -38,7 +39,8 @@ const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 const STATUS: Record<Status, { label: string; card: string; dot: string }> = {
   green:   { label: 'Answered',               card: 'bg-emerald-500/15 border-emerald-500/50 text-emerald-50', dot: 'bg-emerald-400' },
   yellow:  { label: 'Called back ≤ 10 min',   card: 'bg-amber-500/15 border-amber-400/60 text-amber-50',       dot: 'bg-amber-400' },
-  red:     { label: 'No response in 10 min',  card: 'bg-rose-500/15 border-rose-500/60 text-rose-50',          dot: 'bg-rose-400' },
+  late:    { label: 'Called back > 10 min',   card: 'bg-orange-500/15 border-orange-500/60 text-orange-50',    dot: 'bg-orange-400' },
+  red:     { label: 'Never called back',      card: 'bg-rose-600/25 border-rose-500 border-2 text-rose-50',     dot: 'bg-rose-500' },
   pending: { label: 'Waiting (< 10 min)',     card: 'bg-slate-500/15 border-slate-400/50 text-slate-100',     dot: 'bg-slate-400' },
 };
 const CATEGORY: Record<Category, { label: string; chip: string }> = {
@@ -107,13 +109,13 @@ export default function LeadLifecycleCalendar() {
     return { all: groups(base), resident: groups(base.filter((c) => c.category === 'resident')), prospect: groups(base.filter((c) => c.category === 'prospect')), other: groups(base.filter((c) => c.category === 'other')) };
   }, [data, property, line]);
   const statusCounts = useMemo(() => {
-    const out: Record<Status, number> = { green: 0, yellow: 0, red: 0, pending: 0 };
+    const out: Record<Status, number> = { green: 0, yellow: 0, late: 0, red: 0, pending: 0 };
     const seen = new Set<string>();
     scoped.forEach((c) => { if (!seen.has(c.group_id)) { seen.add(c.group_id); out[c.group_status]++; } });
     return out;
   }, [scoped]);
   const responded = statusCounts.green + statusCounts.yellow;
-  const scoredTotal = responded + statusCounts.red;
+  const scoredTotal = responded + statusCounts.late + statusCounts.red;
 
   // Every hour stays on the grid; hours with no visible calls this week are compressed
   // so after-hours and weekend calls are on screen without scrolling.
@@ -172,7 +174,9 @@ export default function LeadLifecycleCalendar() {
         </div>
         {scoredTotal > 0 && (
           <span className="ml-auto text-[11px] text-slate-400">
-            Callers responded to within 10 min: <span className="text-slate-100 font-medium">{Math.round((100 * responded) / scoredTotal)}%</span> ({responded}/{scoredTotal})
+            Reached within 10 min: <span className="text-slate-100 font-medium">{Math.round((100 * responded) / scoredTotal)}%</span> ({responded}/{scoredTotal})
+            <span className="mx-1.5 text-slate-600">·</span>Late callback: <span className="text-orange-300 font-medium">{statusCounts.late}</span>
+            <span className="mx-1.5 text-slate-600">·</span>Never called back: <span className="text-rose-300 font-medium">{statusCounts.red}</span>
           </span>
         )}
       </div>
@@ -231,7 +235,7 @@ export default function LeadLifecycleCalendar() {
                         <div className="text-[10px] leading-tight opacity-80 truncate">
                           {call.status === 'green' ? `✓ ${firstName(call.agent)}`
                             : call.callback ? `↩ ${firstName(call.callback.agent)} · ${mins(call.callback.business_minutes)}`
-                            : call.status === 'pending' ? `Missed · ${call.waiting_minutes} min so far` : 'Missed · no callback'}
+                            : call.status === 'pending' ? `Missed · ${call.waiting_minutes} min so far` : '✕ Never called back'}
                         </div>
                         <div className="text-[9px] leading-tight opacity-60 truncate">{call.line || 'JustCall'}{call.property ? ` · ${call.property}` : ''}</div>
                       </button>
