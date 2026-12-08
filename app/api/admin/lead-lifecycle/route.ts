@@ -148,6 +148,7 @@ export async function GET(request: NextRequest) {
       day: Math.round((Date.UTC(ct.y, ct.m - 1, ct.d) - Date.UTC(y, m - 1, d)) / 86_400_000), // 0 = first day of the range
       minute: ct.hh * 60 + ct.mm,  // Central minutes since midnight
       phone: displayPhone(phone),
+      dial: phone && phone.length === 10 ? `+1${phone}` : null, // E.164 for the JustCall dialer
       name: label.name,
       unit: label.unit,
       category,

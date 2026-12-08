@@ -22,7 +22,7 @@ type Status = 'green' | 'yellow' | 'late' | 'red' | 'pending';
 
 interface Call {
   id: string; at: string; day: number; minute: number;
-  phone: string; name: string; unit: string | null;
+  phone: string; dial: string | null; name: string; unit: string | null;
   category: Category; source: string; property: string | null; line: string | null;
   outcome: string; duration_seconds: number | null; agent: string | null;
   status: Status;
@@ -66,6 +66,25 @@ const fmtDayTime = (iso: string) => new Date(iso).toLocaleString('en-US', { time
 const fmtHour = (h: number) => `${((h + 11) % 12) + 1} ${h < 12 ? 'AM' : 'PM'}`;
 const firstName = (n: string | null) => (n || '').split(' ')[0] || '—';
 const mins = (n: number) => (n < 60 ? `${n} min` : `${Math.floor(n / 60)}h ${n % 60}m`);
+
+/** Open the JustCall web dialer with the number pre-filled (JustCall's documented popup URL). */
+function openDialer(e: { stopPropagation: () => void; preventDefault?: () => void }, number: string | null) {
+  e.stopPropagation(); e.preventDefault?.();
+  if (!number) return;
+  window.open(`https://app.justcall.io/dialer?numbers=${encodeURIComponent(number)}`, 'justcall_dialer', 'width=385,height=665');
+}
+
+function CallButton({ number, className = '', label }: { number: string | null; className?: string; label?: string }) {
+  if (!number) return null;
+  return (
+    <span role="button" tabIndex={0} title={`Call ${number} in JustCall`}
+      onClick={(e) => openDialer(e, number)}
+      onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') openDialer(e, number); }}
+      className={`inline-flex items-center justify-center gap-1 rounded bg-white/15 hover:bg-white/30 cursor-pointer ${className}`}>
+      📞{label && <span>{label}</span>}
+    </span>
+  );
+}
 
 /** Side-by-side lanes for cards that overlap vertically within one day. */
 function layoutDay(calls: Call[], y: (minute: number) => number) {
@@ -257,9 +276,9 @@ export default function LeadLifecycleCalendar() {
                   {(byDay[i] || []).map(({ call, top, lane, lanes }) => {
                     const st = STATUS[call.status];
                     return (
-                      <button key={call.id} onClick={() => setSelected(call)}
+                      <div key={call.id} role="button" tabIndex={0} onClick={() => setSelected(call)} onKeyDown={(e) => { if (e.key === 'Enter') setSelected(call); }}
                         title={`${call.name} · ${fmtTime(call.at)}`}
-                        className={`absolute rounded-md border px-2 py-1 text-left overflow-hidden hover:z-[6] hover:ring-1 hover:ring-white/40 ${st.card}`}
+                        className={`absolute cursor-pointer rounded-md border px-2 py-1 text-left overflow-hidden hover:z-[6] hover:ring-1 hover:ring-white/40 ${st.card}`}
                         style={{ top, height: CARD_PX - 2, left: `calc(${(100 * lane) / lanes}% + 2px)`, width: `calc(${100 / lanes}% - 4px)` }}>
                         <div className="flex items-center gap-1 text-[11px] leading-tight">
                           <span className="font-semibold">{fmtTime(call.at)}</span>
@@ -267,6 +286,7 @@ export default function LeadLifecycleCalendar() {
                           <span className="truncate">{call.name}{call.unit ? ` · ${call.unit}` : ''}</span>
                           {call.has_transcript && <span className="shrink-0 text-[9px] opacity-70" title="Transcript available">📝</span>}
                           {call.group_size > 1 && <span className="ml-auto shrink-0 px-1 rounded bg-white/15 text-[9px]" title={`${call.group_size} calls within an hour — counted once`}>×{call.group_size}</span>}
+                          <CallButton number={call.dial} className={`${call.group_size > 1 ? '' : 'ml-auto'} shrink-0 px-1 text-[10px]`} />
                         </div>
                         <div className="text-[11px] leading-tight opacity-80 truncate">
                           {call.reached ? `✓ Reached on next call · ${firstName(call.reached.agent)}`
@@ -275,7 +295,7 @@ export default function LeadLifecycleCalendar() {
                             : call.status === 'pending' ? `Missed · ${call.waiting_minutes} min so far` : '✕ Never called back'}
                         </div>
                         <div className="text-[10px] leading-tight opacity-60 truncate">{call.line || 'JustCall'}{call.property ? ` · ${call.property}` : ''}</div>
-                      </button>
+                      </div>
                     );
                   })}
                 </div>
@@ -301,17 +321,18 @@ export default function LeadLifecycleCalendar() {
             const over = t.secs >= (data?.sla_minutes ?? 10) * 60;
             return (
               <li key={first.group_id}>
-                <button onClick={() => setSelected(last)} className="w-full text-left px-3 py-2 hover:bg-white/5">
+                <div role="button" tabIndex={0} onClick={() => setSelected(last)} onKeyDown={(e) => { if (e.key === 'Enter') setSelected(last); }} className="w-full cursor-pointer text-left px-3 py-2 hover:bg-white/5">
                   <div className="flex items-center gap-1.5">
                     <span className={`px-1 rounded text-[9px] ${CATEGORY[first.category].chip}`}>{CATEGORY[first.category].label}</span>
                     <span className="text-xs text-slate-100 truncate">{first.name}{first.unit ? ` · ${first.unit}` : ''}</span>
                     <span className={`ml-auto shrink-0 font-mono text-xs tabular-nums ${over ? 'text-rose-300' : 'text-amber-200'}`}>{t.text}</span>
+                    <CallButton number={first.dial} className="shrink-0 px-1.5 py-0.5 text-[11px]" />
                   </div>
                   <div className="mt-0.5 text-[10px] text-slate-400 truncate">
                     {fmtDayTime(first.at)}{calls.length > 1 ? ` · ${calls.length} calls` : ''} · {first.outcome}{first.agent ? ` · rang ${firstName(first.agent)}` : ''}
                   </div>
                   <div className="text-[10px] text-slate-500 truncate">{first.line || 'JustCall'}{first.property ? ` · ${first.property}` : ''} · {first.phone}</div>
-                </button>
+                </div>
               </li>
             );
           })}
@@ -327,6 +348,7 @@ export default function LeadLifecycleCalendar() {
               <div>
                 <div className="text-base font-semibold text-slate-100">{selected.name}</div>
                 <div className="text-xs text-slate-400">{selected.phone}</div>
+                <CallButton number={selected.dial} label="Call back in JustCall" className="mt-2 px-2.5 py-1 text-xs text-slate-100 bg-emerald-500/25 hover:bg-emerald-500/40" />
               </div>
               <button onClick={() => setSelected(null)} className="text-slate-400 hover:text-slate-100 text-lg leading-none" aria-label="Close">×</button>
             </div>
