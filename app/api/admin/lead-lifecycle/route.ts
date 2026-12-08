@@ -13,8 +13,9 @@
  *   status    green   answered
  *             yellow  missed, but we called back within 10 workday minutes
  *             late    missed, called back after 10 workday minutes — or never
- *                     called back but contacted later some other way (we
- *                     texted them, or they called again and got through)
+ *                     called back but contacted later some other way (a person
+ *                     texted them, or they called again and got through —
+ *                     lead-engine automated texts don't count)
  *             red     missed and no contact of any kind with the number since
  *             pending missed, no callback yet, and fewer than 10 workday
  *                     minutes have elapsed (still has time)
@@ -110,7 +111,7 @@ export async function GET(request: NextRequest) {
   const contacts = new Map<string, { source: string; source_id: string; first_name: string; company: string | null }>();
   for (let i = 0; i < phones.length; i += 150) {
     const chunk = phones.slice(i, i + 150);
-    const [out, con, ans, txt] = await Promise.all([
+    const [out, con, ans, txt, auto] = await Promise.all([
       fetchAllRows<CallRow>(() => supabase.from('justcall_calls').select(cols)
         .eq('direction', 'Outgoing').neq('call_type', 'failed').in('contact_number_norm', chunk)
         .gte('call_at', startUtc.toISOString()).lt('call_at', callbackHorizon.toISOString())
@@ -120,15 +121,22 @@ export async function GET(request: NextRequest) {
         .eq('direction', 'Incoming').eq('call_type', 'answered').in('contact_number_norm', chunk)
         .gte('call_at', startUtc.toISOString()).lt('call_at', callbackHorizon.toISOString())
         .order('call_at', { ascending: true })),
-      fetchAllRows<{ contact_number_norm: string; sms_at: string; agent_name: string | null }>(() => supabase.from('justcall_texts')
-        .select('contact_number_norm, sms_at, agent_name').ilike('direction', 'out%').in('contact_number_norm', chunk)
+      fetchAllRows<{ id: string; contact_number_norm: string; sms_at: string; agent_name: string | null }>(() => supabase.from('justcall_texts')
+        .select('id, contact_number_norm, sms_at, agent_name').ilike('direction', 'out%').in('contact_number_norm', chunk)
         .gte('sms_at', startUtc.toISOString()).lt('sms_at', callbackHorizon.toISOString())
         .order('sms_at', { ascending: true })),
+      // Texts the lead engine sent automatically (instant reply, nurture, tour reminders…).
+      // They go out through JustCall under the API key owner's name, so they'd look like
+      // a person texting — they are not contact by a human and must not count.
+      fetchAllRows<{ external_id: string | null }>(() => supabase.from('lead_outbox')
+        .select('external_id').eq('channel', 'sms').eq('status', 'sent').in('phone_norm', chunk)
+        .gte('sent_at', startUtc.toISOString())),
     ]);
     if (out.error) return NextResponse.json({ error: out.error.message }, { status: 500 });
     outgoing.push(...out.data);
     for (const a of ans.data) addContact(a.contact_number_norm!, { at: a.call_at, agent: a.agent_name, via: 'their call' });
-    for (const t of txt.data) addContact(t.contact_number_norm, { at: t.sms_at, agent: t.agent_name, via: 'text' });
+    const automated = new Set(auto.data.map((a) => a.external_id).filter(Boolean));
+    for (const t of txt.data) if (!automated.has(t.id)) addContact(t.contact_number_norm, { at: t.sms_at, agent: t.agent_name, via: 'text' });
     for (const c of (con.data || []) as any[]) contacts.set(c.phone_norm, c);
   }
   // Which calls already have a JustCall AI transcript (fetched by sync-justcall?only=ai).
