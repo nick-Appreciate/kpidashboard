@@ -49,8 +49,8 @@ const reachedText = (c: Call) => !c.reached ? ''
 
 const STATUS: Record<Status, { label: string; card: string; dot: string }> = {
   green:   { label: 'Answered',               card: 'bg-emerald-500/15 border-emerald-500/50 text-emerald-50', dot: 'bg-emerald-400' },
-  yellow:  { label: 'Called back ≤ 10 min',   card: 'bg-amber-500/15 border-amber-400/60 text-amber-50',       dot: 'bg-amber-400' },
-  late:    { label: 'Late / reached later',   card: 'bg-orange-500/15 border-orange-500/60 text-orange-50',    dot: 'bg-orange-400' },
+  yellow:  { label: 'Called back ≤ 10 min',   card: 'bg-yellow-300/10 border-yellow-300/80 text-yellow-50',    dot: 'bg-yellow-300' },
+  late:    { label: 'Late / reached later',   card: 'bg-orange-600/30 border-orange-500 border-2 border-dashed text-orange-50', dot: 'bg-orange-500' },
   red:     { label: 'No contact since',       card: 'bg-rose-600/25 border-rose-500 border-2 text-rose-50',     dot: 'bg-rose-500' },
   pending: { label: 'Waiting (< 10 min)',     card: 'bg-slate-500/15 border-slate-400/50 text-slate-100',     dot: 'bg-slate-400' },
 };
@@ -290,7 +290,7 @@ export default function LeadLifecycleCalendar() {
                         className={`absolute cursor-pointer rounded-md border px-2 py-1 text-left overflow-hidden hover:z-[6] hover:ring-1 hover:ring-white/40 ${st.card}`}
                         style={{ top, height: CARD_PX - 2, left: `calc(${(100 * lane) / lanes}% + 2px)`, width: `calc(${100 / lanes}% - 4px)` }}>
                         <div className="flex items-center gap-1 text-[11px] leading-tight">
-                          <span className="font-semibold">{fmtTime(call.at)}</span>
+                          <span className="shrink-0 whitespace-nowrap font-semibold">{fmtTime(call.at)}</span>
                           <span className={`px-1 rounded text-[9px] ${CATEGORY[call.category].chip}`}>{CATEGORY[call.category].label[0]}</span>
                           <span className="truncate">{call.name}{call.unit ? ` · ${call.unit}` : ''}</span>
                           {call.has_transcript && <span className="shrink-0 text-[9px] opacity-70" title="Transcript available">📝</span>}
