@@ -1,9 +1,9 @@
 'use client';
 
 /**
- * Lead Lifecycle — weekly calendar of every inbound call.
+ * Lead Lifecycle — calendar of every inbound call over the trailing 5 days.
  *
- * Columns are days (Mon–Sun), rows are hours (Central). Each call is a card:
+ * Columns are days (oldest → today), rows are hours (Central). Each call is a card:
  *   green   answered
  *   yellow  missed, called back within 10 workday minutes
  *   orange  missed, called back after 10 workday minutes
@@ -32,12 +32,13 @@ interface Call {
   group_id: string; group_size: number; group_status: Status;
   reached: { at: string; agent: string | null } | null;
 }
-interface Resp { week_start: string; sla_minutes: number; workday: string; calls: Call[]; properties: string[]; lines: string[] }
+interface Resp { range_start: string; range_end: string; days: number; sla_minutes: number; workday: string; calls: Call[]; properties: string[]; lines: string[] }
 
-const HOUR_PX = 88;        // an hour that has calls
-const EMPTY_HOUR_PX = 22;  // an hour with no calls this week (kept, but compressed)
-const CARD_PX = 46;
-const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+const HOUR_PX = 96;        // an hour that has calls
+const EMPTY_HOUR_PX = 22;  // an hour with no calls in range (kept, but compressed)
+const CARD_PX = 50;
+const NDAYS = 5;           // trailing days shown
+const COLS = [0, 1, 2, 3, 4];
 
 const STATUS: Record<Status, { label: string; card: string; dot: string }> = {
   green:   { label: 'Answered',               card: 'bg-emerald-500/15 border-emerald-500/50 text-emerald-50', dot: 'bg-emerald-400' },
@@ -89,7 +90,7 @@ function layoutDay(calls: Call[], y: (minute: number) => number) {
 }
 
 export default function LeadLifecycleCalendar() {
-  const [week, setWeek] = useState<string | null>(null); // null = this week
+  const [end, setEnd] = useState<string | null>(null); // last day shown; null = today
   const [category, setCategory] = useState<'all' | Category>('all');
   const [property, setProperty] = useState('all');
   const [line, setLine] = useState('all');
@@ -97,8 +98,9 @@ export default function LeadLifecycleCalendar() {
   const [selected, setSelected] = useState<Call | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
 
-  const { data, error, isLoading } = useSWR<Resp>(`/api/admin/lead-lifecycle${week ? `?week=${week}` : ''}`, fetcher, { refreshInterval: 20_000, revalidateOnFocus: true });
-  const weekStart = data?.week_start ?? week;
+  const { data, error, isLoading } = useSWR<Resp>(`/api/admin/lead-lifecycle${end ? `?end=${end}` : ''}`, fetcher, { refreshInterval: 20_000, revalidateOnFocus: true });
+  const rangeStart = data?.range_start ?? (end ? addDays(end, -(NDAYS - 1)) : null);
+  const rangeEnd = data?.range_end ?? end;
 
 
   const scoped = useMemo(() => (data?.calls || []).filter((c) =>
@@ -120,7 +122,7 @@ export default function LeadLifecycleCalendar() {
   const responded = statusCounts.green + statusCounts.yellow;
   const scoredTotal = responded + statusCounts.late + statusCounts.red;
 
-  // Every hour stays on the grid; hours with no visible calls this week are compressed
+  // Every hour stays on the grid; hours with no visible calls in range are compressed
   // so after-hours and weekend calls are on screen without scrolling.
   const hourPx = useMemo(() => {
     const busy = new Set(visible.map((c) => Math.floor(c.minute / 60)));
@@ -128,10 +130,10 @@ export default function LeadLifecycleCalendar() {
   }, [visible]);
   const hourTop = useMemo(() => { const t = [0]; hourPx.forEach((px) => t.push(t[t.length - 1] + px)); return t; }, [hourPx]);
   const y = (minute: number) => { const h = Math.min(23, Math.floor(minute / 60)); return hourTop[h] + ((minute - h * 60) / 60) * hourPx[h]; };
-  const byDay = useMemo(() => DAYS.map((_, i) => layoutDay(visible.filter((c) => c.day === i), y)), [visible, hourTop]); // eslint-disable-line react-hooks/exhaustive-deps
+  const byDay = useMemo(() => COLS.map((_, i) => layoutDay(visible.filter((c) => c.day === i), y)), [visible, hourTop]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Open items: callers (repeat calls within an hour = one caller) still waiting on
-  // a callback — no callback yet, and not reached on any later call this week.
+  // a callback — no callback yet, and not reached on any later call in range.
   // Respects the category / property / line filters (not the outcome filter).
   const [tick, setTick] = useState(() => Date.now());
   useEffect(() => { const t = setInterval(() => setTick(Date.now()), 1000); return () => clearInterval(t); }, []);
@@ -147,7 +149,9 @@ export default function LeadLifecycleCalendar() {
       const reachedLater = all.some((c) => c.phone === first.phone && c.at > last.at && c.status === 'green');
       if (!reachedLater) out.push({ first, last, calls: list });
     }
-    return out.sort((a, b) => a.first.at.localeCompare(b.first.at)); // longest waiting first
+    // Prospects first (they're the leads we lose), then residents, then other; longest waiting first within each.
+    const rank: Record<Category, number> = { prospect: 0, resident: 1, other: 2 };
+    return out.sort((a, b) => rank[a.first.category] - rank[b.first.category] || a.first.at.localeCompare(b.first.at));
   }, [scoped, data]);
   const inWorkday = (() => { const p = ctParts(new Date(tick)); const m = p.hh * 60 + p.mm; return p.dow > 0 && p.dow < 6 && m >= WORKDAY_START_MIN && m < WORKDAY_END_MIN; })();
   const clock = (fromIso: string) => {
@@ -168,10 +172,10 @@ export default function LeadLifecycleCalendar() {
           <p className="text-[11px] text-slate-500">Every inbound call · response clock counts only {data?.workday ?? '9:15 AM–5:00 PM CT, Mon–Fri'} · repeat calls from one number within an hour count once</p>
         </div>
         <div className="inline-flex items-center gap-1">
-          <button onClick={() => weekStart && setWeek(addDays(weekStart, -7))} className="px-2 py-1 rounded text-xs text-slate-300 hover:bg-white/10" aria-label="Previous week">‹</button>
-          <button onClick={() => setWeek(null)} className="px-2.5 py-1 rounded text-xs text-slate-300 hover:bg-white/10">This week</button>
-          <button onClick={() => weekStart && setWeek(addDays(weekStart, 7))} className="px-2 py-1 rounded text-xs text-slate-300 hover:bg-white/10" aria-label="Next week">›</button>
-          {weekStart && <span className="ml-1 text-xs text-slate-400">{new Date(`${weekStart}T12:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} – {new Date(`${addDays(weekStart, 6)}T12:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}</span>}
+          <button onClick={() => rangeEnd && setEnd(addDays(rangeEnd, -NDAYS))} className="px-2 py-1 rounded text-xs text-slate-300 hover:bg-white/10" aria-label="Previous 5 days">‹</button>
+          <button onClick={() => setEnd(null)} className="px-2.5 py-1 rounded text-xs text-slate-300 hover:bg-white/10">Last 5 days</button>
+          <button onClick={() => rangeEnd && (addDays(rangeEnd, NDAYS) >= today ? setEnd(null) : setEnd(addDays(rangeEnd, NDAYS)))} disabled={!end} className="px-2 py-1 rounded text-xs text-slate-300 hover:bg-white/10 disabled:opacity-30" aria-label="Next 5 days">›</button>
+          {rangeStart && rangeEnd && <span className="ml-1 text-xs text-slate-400">{new Date(`${rangeStart}T12:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} – {new Date(`${rangeEnd}T12:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}</span>}
         </div>
         <select value={line} onChange={(e) => setLine(e.target.value)} className="dark-select px-2.5 py-1.5 text-xs" aria-label="Phone line">
           <option value="all">All lines</option>
@@ -215,15 +219,15 @@ export default function LeadLifecycleCalendar() {
       <div className="flex flex-col xl:flex-row gap-4 items-stretch xl:items-start">
       {/* Calendar */}
       <div ref={scrollRef} className="glass-card overflow-auto max-h-[75vh] relative flex-1 min-w-0">
-        <div className="min-w-[700px]">
-          <div className="sticky top-0 z-10 grid grid-cols-[40px_repeat(7,minmax(0,1fr))] bg-[var(--surface-base,#0b1120)] border-b border-[var(--glass-border)]">
+        <div className="min-w-[640px]">
+          <div className="sticky top-0 z-10 grid grid-cols-[40px_repeat(5,minmax(0,1fr))] bg-[var(--surface-base,#0b1120)] border-b border-[var(--glass-border)]">
             <div />
-            {DAYS.map((d, i) => {
-              const iso = weekStart ? addDays(weekStart, i) : '';
+            {COLS.map((i) => {
+              const iso = rangeStart ? addDays(rangeStart, i) : '';
               const n = (byDay[i] || []).length;
               return (
-                <div key={d} className={`px-1.5 py-2 text-[11px] border-l border-[var(--glass-border)] ${iso === today ? 'text-accent-light' : 'text-slate-300'}`}>
-                  <span className="font-medium">{d}</span>{' '}
+                <div key={i} className={`px-1.5 py-2 text-[11px] border-l border-[var(--glass-border)] ${iso === today ? 'text-accent-light' : 'text-slate-300'}`}>
+                  <span className="font-medium">{iso && new Date(`${iso}T12:00:00Z`).toLocaleDateString('en-US', { weekday: 'short', timeZone: 'UTC' })}</span>{' '}
                   <span className="text-slate-500">{iso && new Date(`${iso}T12:00:00Z`).getUTCDate()}</span>
                   <span className="float-right text-slate-500">{n}</span>
                 </div>
@@ -231,18 +235,19 @@ export default function LeadLifecycleCalendar() {
             })}
           </div>
 
-          <div className="grid grid-cols-[40px_repeat(7,minmax(0,1fr))] relative" style={{ height: hourTop[24] }}>
+          <div className="grid grid-cols-[40px_repeat(5,minmax(0,1fr))] relative" style={{ height: hourTop[24] }}>
             {/* Hour labels */}
             <div className="relative">
               {Array.from({ length: 24 }, (_, h) => (
                 <div key={h} className={`absolute right-1 text-[9px] -translate-y-1/2 ${hourPx[h] === HOUR_PX ? 'text-slate-500' : 'text-slate-600'}`} style={{ top: hourTop[h] }}>{h ? fmtHour(h) : ''}</div>
               ))}
             </div>
-            {DAYS.map((d, i) => {
-              const iso = weekStart ? addDays(weekStart, i) : '';
-              const weekday = i < 5;
+            {COLS.map((i) => {
+              const iso = rangeStart ? addDays(rangeStart, i) : '';
+              const dow = iso ? new Date(`${iso}T12:00:00Z`).getUTCDay() : 1;
+              const weekday = dow > 0 && dow < 6;
               return (
-                <div key={d} className="relative border-l border-[var(--glass-border)]">
+                <div key={i} className="relative border-l border-[var(--glass-border)]">
                   {/* hour lines */}
                   {Array.from({ length: 24 }, (_, h) => <div key={h} className="absolute inset-x-0 border-t border-white/5" style={{ top: hourTop[h] }} />)}
                   {/* workday shading 9:15–5:00 */}
@@ -254,22 +259,22 @@ export default function LeadLifecycleCalendar() {
                     return (
                       <button key={call.id} onClick={() => setSelected(call)}
                         title={`${call.name} · ${fmtTime(call.at)}`}
-                        className={`absolute rounded-md border px-1.5 py-1 text-left overflow-hidden hover:z-[6] hover:ring-1 hover:ring-white/40 ${st.card}`}
+                        className={`absolute rounded-md border px-2 py-1 text-left overflow-hidden hover:z-[6] hover:ring-1 hover:ring-white/40 ${st.card}`}
                         style={{ top, height: CARD_PX - 2, left: `calc(${(100 * lane) / lanes}% + 2px)`, width: `calc(${100 / lanes}% - 4px)` }}>
-                        <div className="flex items-center gap-1 text-[10px] leading-tight">
+                        <div className="flex items-center gap-1 text-[11px] leading-tight">
                           <span className="font-semibold">{fmtTime(call.at)}</span>
                           <span className={`px-1 rounded text-[9px] ${CATEGORY[call.category].chip}`}>{CATEGORY[call.category].label[0]}</span>
                           <span className="truncate">{call.name}{call.unit ? ` · ${call.unit}` : ''}</span>
                           {call.has_transcript && <span className="shrink-0 text-[9px] opacity-70" title="Transcript available">📝</span>}
                           {call.group_size > 1 && <span className="ml-auto shrink-0 px-1 rounded bg-white/15 text-[9px]" title={`${call.group_size} calls within an hour — counted once`}>×{call.group_size}</span>}
                         </div>
-                        <div className="text-[10px] leading-tight opacity-80 truncate">
+                        <div className="text-[11px] leading-tight opacity-80 truncate">
                           {call.reached ? `✓ Reached on next call · ${firstName(call.reached.agent)}`
                             : call.status === 'green' ? `✓ ${firstName(call.agent)}`
                             : call.callback ? `↩ ${firstName(call.callback.agent)} · ${mins(call.callback.business_minutes)}`
                             : call.status === 'pending' ? `Missed · ${call.waiting_minutes} min so far` : '✕ Never called back'}
                         </div>
-                        <div className="text-[9px] leading-tight opacity-60 truncate">{call.line || 'JustCall'}{call.property ? ` · ${call.property}` : ''}</div>
+                        <div className="text-[10px] leading-tight opacity-60 truncate">{call.line || 'JustCall'}{call.property ? ` · ${call.property}` : ''}</div>
                       </button>
                     );
                   })}
@@ -289,7 +294,7 @@ export default function LeadLifecycleCalendar() {
           <span className="text-[11px] text-slate-400">{openItems.length}</span>
           <span className={`ml-auto text-[10px] ${inWorkday ? 'text-emerald-300' : 'text-slate-500'}`}>{inWorkday ? 'clock running' : 'clock paused · after hours'}</span>
         </div>
-        {!openItems.length && <div className="p-4 text-xs text-slate-500">Nothing open — every caller this week has been answered or called back.</div>}
+        {!openItems.length && <div className="p-4 text-xs text-slate-500">Nothing open — every caller in these 5 days has been answered or called back.</div>}
         <ul className="divide-y divide-white/5">
           {openItems.map(({ first, last, calls }) => {
             const t = clock(first.at);

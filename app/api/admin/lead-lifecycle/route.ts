@@ -1,9 +1,9 @@
 /**
  * /api/admin/lead-lifecycle
  *
- * GET ?week=YYYY-MM-DD  (any date; snapped to that week's Monday, Central)
+ * GET ?end=YYYY-MM-DD  (last day shown, Central; default today)
  *
- * Every inbound JustCall call in the week, classified and scored:
+ * Every inbound JustCall call in the trailing 5 days (end-4 … end), classified and scored:
  *   category  resident (current/notice/future tenant) | prospect (incl. unknown
  *             numbers calling the Leasing line) | other
  *             — matched by phone against justcall_contact_sync, the
@@ -24,11 +24,12 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requirePage } from '../../../../lib/auth';
 import { fetchAllRows } from '../../../../lib/supabase-paging';
-import { businessMinutesBetween, ctParts, ctToUtc, ctWeekStart } from '../../../../lib/businessMinutes';
+import { businessMinutesBetween, ctParts, ctToUtc } from '../../../../lib/businessMinutes';
 
 export const dynamic = 'force-dynamic';
 
 const SLA_MIN = 10;
+const DAYS = 5; // trailing window shown on the calendar
 const MISSED = new Set(['missed', 'voicemail', 'abandoned']);
 
 type Category = 'resident' | 'prospect' | 'other';
@@ -56,11 +57,15 @@ export async function GET(request: NextRequest) {
   if ('error' in auth) return auth.error;
   const supabase = auth.supabase;
 
-  const param = request.nextUrl.searchParams.get('week');
-  const weekStart = ctWeekStart(param && /^\d{4}-\d{2}-\d{2}$/.test(param) ? new Date(`${param}T18:00:00Z`) : new Date());
-  const [y, m, d] = weekStart.split('-').map(Number);
+  const param = request.nextUrl.searchParams.get('end');
+  const today = ctParts(new Date());
+  const [ey, em, ed] = param && /^\d{4}-\d{2}-\d{2}$/.test(param) ? param.split('-').map(Number) : [today.y, today.m, today.d];
+  const startDate = new Date(Date.UTC(ey, em - 1, ed - (DAYS - 1)));
+  const rangeStart = startDate.toISOString().slice(0, 10);
+  const rangeEnd = new Date(Date.UTC(ey, em - 1, ed)).toISOString().slice(0, 10);
+  const [y, m, d] = rangeStart.split('-').map(Number);
   const startUtc = ctToUtc(y, m, d, 0);
-  const endUtc = ctToUtc(y, m, d + 7, 0);
+  const endUtc = ctToUtc(y, m, d + DAYS, 0);
   const callbackHorizon = new Date(endUtc.getTime() + 7 * 86_400_000);
   const now = new Date();
 
@@ -140,7 +145,7 @@ export async function GET(request: NextRequest) {
       jc_id: c.id,                 // JustCall call id (transcript lookup)
       has_transcript: withTranscript.has(c.id),
       at: c.call_at,
-      day: Math.round((Date.UTC(ct.y, ct.m - 1, ct.d) - Date.UTC(y, m - 1, d)) / 86_400_000), // 0 = Monday
+      day: Math.round((Date.UTC(ct.y, ct.m - 1, ct.d) - Date.UTC(y, m - 1, d)) / 86_400_000), // 0 = first day of the range
       minute: ct.hh * 60 + ct.mm,  // Central minutes since midnight
       phone: displayPhone(phone),
       name: label.name,
@@ -208,7 +213,7 @@ export async function GET(request: NextRequest) {
   const properties = [...new Set(calls.map((c) => c.property).filter(Boolean) as string[])].sort();
   const lines = [...new Set(calls.map((c) => c.line).filter(Boolean) as string[])].sort();
   return NextResponse.json(
-    { week_start: weekStart, sla_minutes: SLA_MIN, workday: '9:15 AM–5:00 PM CT, Mon–Fri',
+    { range_start: rangeStart, range_end: rangeEnd, days: DAYS, sla_minutes: SLA_MIN, workday: '9:15 AM–5:00 PM CT, Mon–Fri',
       calls: calls.map(({ phone_norm, ...rest }) => rest), properties, lines },
     { headers: { 'Cache-Control': 'private, max-age=10, stale-while-revalidate=20' } },
   );
