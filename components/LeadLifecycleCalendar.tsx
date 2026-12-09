@@ -88,6 +88,7 @@ function CallButton({ number, className = '', label }: { number: string | null; 
   return (
     <span role="button" tabIndex={0} title={`Call ${number} in JustCall`}
       onClick={(e) => openDialer(e, number)}
+      onAuxClick={(e) => e.stopPropagation()}
       onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') openDialer(e, number); }}
       className={`inline-flex items-center justify-center gap-1 rounded bg-white/15 hover:bg-white/30 cursor-pointer ${className}`}>
       📞{label && <span>{label}</span>}
@@ -100,7 +101,7 @@ function AppFolioLink({ link, className = '', label }: { link: Call['appfolio'];
   if (!link) return null;
   return (
     <a href={link.url} target="_blank" rel="noopener noreferrer" title={`Open ${link.label.toLowerCase()} in AppFolio`}
-      onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}
+      onClick={(e) => e.stopPropagation()} onAuxClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}
       className={`inline-flex items-center justify-center gap-1 rounded bg-white/15 hover:bg-white/30 ${className}`}>
       AF↗{label && <span>{label}</span>}
     </a>
@@ -129,6 +130,11 @@ function layoutDay(calls: Call[], y: (minute: number) => number) {
   return placed;
 }
 
+const PAGE_PATH = '/leasing/lifecycle';
+const callDate = (at: string) => new Date(at).toLocaleDateString('en-CA', { timeZone: 'America/Chicago' });
+// Each card has its own URL: ?call=<JustCall id>&date=<call day, CT> reopens it (date picks the 5-day window).
+const callHref = (c: { jc_id: string; at: string }) => `${PAGE_PATH}?call=${encodeURIComponent(c.jc_id)}&date=${callDate(c.at)}`;
+
 export default function LeadLifecycleCalendar() {
   const [end, setEnd] = useState<string | null>(null); // last day shown; null = today
   const [category, setCategory] = useState<'all' | Category>('all');
@@ -138,10 +144,47 @@ export default function LeadLifecycleCalendar() {
   const [selected, setSelected] = useState<Call | null>(null);
   const [showOtherOpen, setShowOtherOpen] = useState(false); // "Other" callers hidden from Open items by default
   const scrollRef = useRef<HTMLDivElement>(null);
+  const pendingCall = useRef<string | null>(null); // call id from the URL, opened once its window loads
+  const [copied, setCopied] = useState(false);
+
+  // Deep link: ?call=<id>&date=YYYY-MM-DD → show a window with that day in it (two days of context after it), then open the card.
+  useEffect(() => {
+    const q = new URLSearchParams(window.location.search);
+    const id = q.get('call'), date = q.get('date');
+    if (!id) return;
+    pendingCall.current = id;
+    if (date && /^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      const todayCt = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Chicago' });
+      const target = addDays(date, 2);
+      setEnd(target >= todayCt ? null : target);
+    }
+  }, []);
+  // Keep the address bar on the open card's link (cleared when the drawer closes).
+  useEffect(() => {
+    if (pendingCall.current) return; // don't wipe an incoming link before it has opened
+    const url = selected ? callHref(selected) : PAGE_PATH;
+    if (window.location.pathname + window.location.search !== url) window.history.replaceState(window.history.state, '', url);
+    setCopied(false);
+  }, [selected]);
+  // Open card: plain click opens the drawer; Cmd/Ctrl-click or middle-click opens the card's link in a new tab.
+  const openCall = (c: Call, e?: React.MouseEvent) => {
+    if (e && (e.metaKey || e.ctrlKey || e.button === 1)) { window.open(callHref(c), '_blank'); return; }
+    setSelected(c);
+  };
+  const copyLink = async (c: Call) => {
+    try { await navigator.clipboard.writeText(window.location.origin + callHref(c)); setCopied(true); setTimeout(() => setCopied(false), 1500); } catch { /* clipboard blocked */ }
+  };
 
   const { data, error, isLoading } = useSWR<Resp>(`/api/admin/lead-lifecycle${end ? `?end=${end}` : ''}`, fetcher, { refreshInterval: 20_000, revalidateOnFocus: true });
   const rangeStart = data?.range_start ?? (end ? addDays(end, -(NDAYS - 1)) : null);
   const rangeEnd = data?.range_end ?? end;
+  useEffect(() => {
+    const id = pendingCall.current;
+    if (!id || !data) return;
+    const hit = data.calls.find((c) => c.jc_id === id || c.id === id);
+    pendingCall.current = null;
+    if (hit) setSelected(hit);
+  }, [data]);
 
 
   const scoped = useMemo(() => (data?.calls || []).filter((c) =>
@@ -298,7 +341,7 @@ export default function LeadLifecycleCalendar() {
                   {(byDay[i] || []).map(({ call, top, lane, lanes }) => {
                     const st = STATUS[call.status];
                     return (
-                      <div key={call.id} role="button" tabIndex={0} onClick={() => setSelected(call)} onKeyDown={(e) => { if (e.key === 'Enter') setSelected(call); }}
+                      <div key={call.id} role="button" tabIndex={0} onClick={(e) => openCall(call, e)} onAuxClick={(e) => { if (e.button === 1) openCall(call, e); }} onKeyDown={(e) => { if (e.key === 'Enter') setSelected(call); }}
                         title={`${call.name} · ${fmtTime(call.at)}`}
                         className={`absolute cursor-pointer rounded-md border px-2 py-1 text-left overflow-hidden hover:z-[6] hover:ring-1 hover:ring-white/40 ${st.card}`}
                         style={{ top, height: CARD_PX - 2, left: `calc(${(100 * lane) / lanes}% + 2px)`, width: `calc(${100 / lanes}% - 4px)` }}>
@@ -350,7 +393,7 @@ export default function LeadLifecycleCalendar() {
             const over = t.secs >= (data?.sla_minutes ?? 10) * 60;
             return (
               <li key={first.group_id}>
-                <div role="button" tabIndex={0} onClick={() => setSelected(last)} onKeyDown={(e) => { if (e.key === 'Enter') setSelected(last); }} className="w-full cursor-pointer text-left px-3 py-2 hover:bg-white/5">
+                <div role="button" tabIndex={0} onClick={(e) => openCall(last, e)} onAuxClick={(e) => { if (e.button === 1) openCall(last, e); }} onKeyDown={(e) => { if (e.key === 'Enter') setSelected(last); }} className="w-full cursor-pointer text-left px-3 py-2 hover:bg-white/5">
                   <div className="flex items-center gap-1.5">
                     <span className={`px-1 rounded text-[9px] ${CATEGORY[first.category].chip}`}>{CATEGORY[first.category].label}</span>
                     <span className="text-xs text-slate-100 truncate">{first.name}{first.unit ? ` · ${first.unit}` : ''}</span>
@@ -383,6 +426,7 @@ export default function LeadLifecycleCalendar() {
                 <div className="mt-2 flex flex-wrap gap-2">
                   <CallButton number={selected.dial} label="Call back in JustCall" className="px-2.5 py-1 text-xs text-slate-100 bg-emerald-500/25 hover:bg-emerald-500/40" />
                   <AppFolioLink link={selected.appfolio} label={selected.appfolio ? `Open ${selected.appfolio.label.toLowerCase()}` : ''} className="px-2.5 py-1 text-xs text-slate-100 bg-sky-500/25 hover:bg-sky-500/40" />
+                  <button onClick={() => copyLink(selected)} className="px-2.5 py-1 rounded text-xs text-slate-100 bg-white/10 hover:bg-white/20" title={callHref(selected)}>{copied ? '✓ Link copied' : '🔗 Copy link'}</button>
                 </div>
               </div>
               <button onClick={() => setSelected(null)} className="text-slate-400 hover:text-slate-100 text-lg leading-none" aria-label="Close">×</button>
