@@ -5,7 +5,6 @@ import { LogoLoader } from './Logo';
 import JustCallDialer, { useJustCall } from './JustCallDialer';
 import DarkSelect from './DarkSelect';
 import { BarChart, Bar, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ComposedChart, ReferenceLine } from 'recharts';
-import { matchesKansasCity } from '../lib/propertyGroups';
 
 const PhoneIcon = ({ className = "h-3 w-3" }) => (
   <svg xmlns="http://www.w3.org/2000/svg" className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -38,8 +37,6 @@ const STAGES = ['needs_contacted', 'balance_letter', 'notice', 'reservation_of_r
 // - 'current': Only units with balance <= 0
 const LOCKED_STAGES = ['current', 'file_for_collections'];
 
-// Region membership lives in lib/propertyGroups.js.
-const isKCProperty = matchesKansasCity;
 
 // Contact button with hover tooltip
 function ContactButton({ number, date, notes, onClick, formatDate }) {
@@ -314,9 +311,7 @@ export default function CollectionsKanban() {
       setLoading(true);
       const params = new URLSearchParams();
       // Only pass property param for specific property selections (not regions)
-      if (selectedFilter !== 'all' && !selectedFilter.startsWith('region_')) {
-        params.append('property', selectedFilter);
-      }
+      if (selectedFilter !== 'all') params.append('property', selectedFilter);
 
       const res = await fetch(`/api/collections?${params}`);
       const result = await res.json();
@@ -336,9 +331,7 @@ export default function CollectionsKanban() {
   const fetchChartData = async () => {
     try {
       const params = new URLSearchParams({ chart: 'true' });
-      if (selectedFilter !== 'all' && !selectedFilter.startsWith('region_')) {
-        params.append('property', selectedFilter);
-      }
+      if (selectedFilter !== 'all') params.append('property', selectedFilter);
       if (chartStatusFilter !== 'all') params.append('status_filter', chartStatusFilter);
       const res = await fetch(`/api/collections?${params}`);
       const result = await res.json();
@@ -351,9 +344,7 @@ export default function CollectionsKanban() {
   const fetchDailyChartData = async () => {
     try {
       const params = new URLSearchParams({ daily_chart: 'true' });
-      if (selectedFilter !== 'all' && !selectedFilter.startsWith('region_')) {
-        params.append('property', selectedFilter);
-      }
+      if (selectedFilter !== 'all') params.append('property', selectedFilter);
       if (chartStatusFilter !== 'all') params.append('status_filter', chartStatusFilter);
       const res = await fetch(`/api/collections?${params}`);
       const result = await res.json();
@@ -369,9 +360,7 @@ export default function CollectionsKanban() {
   const fetchStatusChartData = async () => {
     try {
       const params = new URLSearchParams({ status_chart: 'true' });
-      if (selectedFilter !== 'all' && !selectedFilter.startsWith('region_')) {
-        params.append('property', selectedFilter);
-      }
+      if (selectedFilter !== 'all') params.append('property', selectedFilter);
       const res = await fetch(`/api/collections?${params}`);
       const result = await res.json();
       if (result.statusChart) {
@@ -544,19 +533,8 @@ export default function CollectionsKanban() {
 
   const { items = [], summary = {}, properties = [] } = data || {};
 
-  // Filter items by region selection, then by large balances if enabled
+  // Property / region / Farquhar filtering happens in the API (board + charts alike); aging is client-side.
   let filteredItems = items;
-  if (selectedFilter === 'region_kansas_city') {
-    filteredItems = filteredItems.filter(item => isKCProperty(item.property_name));
-  } else if (selectedFilter === 'region_columbia') {
-    filteredItems = filteredItems.filter(item => !isKCProperty(item.property_name));
-  } else if (selectedFilter === 'farquhar') {
-    const hilltopGone = new Date() >= new Date('2026-04-22T00:00:00');
-    filteredItems = filteredItems.filter(item =>
-      item.property_name !== 'Glen Oaks' &&
-      !(hilltopGone && item.property_name === 'Hilltop Townhomes')
-    );
-  }
   if (agingFilter !== 'all') {
     filteredItems = filteredItems.filter(item => {
       const badge = getAgingBadge(item).label;

@@ -1,6 +1,6 @@
 import { requireAuth } from '../../../lib/auth';
 import { NextResponse } from 'next/server';
-import { matchesKansasCity } from '../../../lib/propertyGroups';
+import { matchesKansasCity, resolvePropertySelection, farquharPropertiesToday } from '../../../lib/propertyGroups';
 
 export const dynamic = 'force-dynamic';
 
@@ -9,6 +9,22 @@ const STAGES = ['needs_contacted', 'balance_letter', 'notice', 'reservation_of_r
 
 // Region membership lives in lib/propertyGroups.js.
 const isKCProperty = matchesKansasCity;
+
+/**
+ * Turn the page's property selection (all / farquhar / region_* / a property name)
+ * into the property names to show, or null for the whole portfolio.
+ * Farquhar is "as of today" (Hilltop dropped after its 2026-04-22 sale), same as the board.
+ */
+async function resolveSelection(supabase, selection) {
+  if (!selection || selection === 'all' || selection === 'portfolio') return null;
+  if (selection !== 'farquhar' && !selection.startsWith('region_')) return resolvePropertySelection(selection, []);
+  const { data: latest } = await supabase.from('rent_roll_snapshots').select('snapshot_date')
+    .order('snapshot_date', { ascending: false }).limit(1);
+  const { data: rows } = await supabase.from('rent_roll_snapshots').select('property')
+    .eq('snapshot_date', latest?.[0]?.snapshot_date);
+  const available = [...new Set((rows || []).map(r => r.property).filter(Boolean))];
+  return selection === 'farquhar' ? farquharPropertiesToday(available) : resolvePropertySelection(selection, available);
+}
 
 export async function GET(request) {
   const auth = await requireAuth(request);
@@ -28,20 +44,21 @@ export async function GET(request) {
     }
 
     const statusFilter = searchParams.get('status_filter') || null; // 'current' or 'evict'
+    const names = await resolveSelection(supabase, property); // null = all properties
 
     // Chart data: 12-month trailing outstanding by same day-of-month
     if (searchParams.get('chart') === 'true') {
-      return await getChartData(supabase, property, statusFilter);
+      return await getChartData(supabase, names, statusFilter);
     }
 
     // Daily chart: trailing 12 months day-by-day
     if (searchParams.get('daily_chart') === 'true') {
-      return await getDailyChartData(supabase, property, statusFilter);
+      return await getDailyChartData(supabase, names, statusFilter);
     }
 
     // Status counts chart: daily unit counts by status type
     if (searchParams.get('status_chart') === 'true') {
-      return await getStatusChartData(supabase, property);
+      return await getStatusChartData(supabase, names);
     }
     
     // Get the latest snapshot date first
@@ -63,9 +80,8 @@ export async function GET(request) {
       query = query.eq('snapshot_date', latestDate);
     }
     
-    if (property && property !== 'all') {
-      query = query.eq('property_name', property);
-    }
+    // No property filter here: the full list feeds the dropdown, and the selection is
+    // applied at the end so delinquency, eviction and moved-out cards are all filtered alike.
     
     const { data, error } = await query;
     
@@ -381,7 +397,9 @@ export async function GET(request) {
     // Only keep "current" (Paid) items that have a collection_stages record
     // (i.e., they were previously delinquent). Remove items with balance <= 0
     // that have no collection_stages record.
+    const nameSet = names ? new Set(names) : null;
     const finalItems = items.filter(item => {
+      if (nameSet && !nameSet.has(item.property_name)) return false;
       if (item.stage === 'current') {
         return !!stagesMap[item.occupancy_id];
       }
@@ -536,7 +554,7 @@ async function getOccupancyDetails(supabase, occupancyId, propertyName, unit) {
 }
 
 // Get 12-month trailing chart data
-async function getChartData(supabase, property, statusFilter = null) {
+async function getChartData(supabase, names, statusFilter = null) {
   try {
     const now = new Date();
     const todayDay = now.getDate();
@@ -545,10 +563,9 @@ async function getChartData(supabase, property, statusFilter = null) {
     const earliestDate = new Date(now.getFullYear() - 1, now.getMonth(), 1);
     const startDate = earliestDate.toISOString().split('T')[0];
 
-    const propFilter = (property && property !== 'all') ? property : null;
     const { data: allSummaries, error } = await supabase.rpc('get_rent_roll_daily_summary_030', {
       start_date: startDate,
-      property_filter: propFilter,
+      property_filters: names,
       status_filter: statusFilter
     });
 
@@ -614,7 +631,7 @@ async function getChartData(supabase, property, statusFilter = null) {
 }
 
 // Get trailing 3 months daily chart data
-async function getDailyChartData(supabase, property, statusFilter = null) {
+async function getDailyChartData(supabase, names, statusFilter = null) {
   try {
     const now = new Date();
     const currentMonth = now.getMonth();
@@ -632,10 +649,9 @@ async function getDailyChartData(supabase, property, statusFilter = null) {
     const startDate = twelveMonthsAgo.toISOString().split('T')[0];
 
     // Use 0-30 function which returns both total and monthly outstanding
-    const propFilter = (property && property !== 'all') ? property : null;
     const { data, error } = await supabase.rpc('get_rent_roll_daily_summary_030', {
       start_date: startDate,
-      property_filter: propFilter,
+      property_filters: names,
       status_filter: statusFilter
     });
 
@@ -682,16 +698,15 @@ async function getDailyChartData(supabase, property, statusFilter = null) {
 }
 
 // Get daily status counts (unit counts by status type, trailing 12 months)
-async function getStatusChartData(supabase, property) {
+async function getStatusChartData(supabase, names) {
   try {
     const now = new Date();
     const twelveMonthsAgo = new Date(now.getFullYear(), now.getMonth() - 11, 1);
     const startDate = twelveMonthsAgo.toISOString().split('T')[0];
 
-    const propFilter = (property && property !== 'all') ? property : null;
     const { data, error } = await supabase.rpc('get_rent_roll_status_counts', {
       start_date: startDate,
-      property_filter: propFilter
+      property_filters: names
     });
 
     if (error) {
