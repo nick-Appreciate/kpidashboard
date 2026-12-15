@@ -21,3 +21,6 @@ verify_jwt = false
 
 [functions.justcall-webhook]
 verify_jwt = false
+
+[functions.sync-work-order-labor]
+verify_jwt = false

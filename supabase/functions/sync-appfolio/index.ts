@@ -25,7 +25,7 @@ async function fetchAppFolioReport(reportName: string, filters: Record<string, u
   
   while (nextPageUrl) {
     const response = await fetch(nextPageUrl, {
-      method: 'POST',
+      method: 'POST', // next_page_url pages are POSTs too (a GET there returns 404)
       headers: {
         'Authorization': `Basic ${auth}`,
         'Content-Type': 'application/json'
@@ -45,7 +45,8 @@ async function fetchAppFolioReport(reportName: string, filters: Record<string, u
       nextPageUrl = null;
     } else if (data.results) {
       allResults = allResults.concat(data.results);
-      nextPageUrl = data.next_page_url || null;
+      // AppFolio returns next_page_url relative ("/api/v2/reports/...?metadata_id=...&page=2") — resolve it against the report URL.
+      nextPageUrl = data.next_page_url ? new URL(data.next_page_url, url).toString() : null;
     } else {
       nextPageUrl = null;
     }

@@ -32,7 +32,7 @@ async function fetchAppFolioReport(reportName: string, filters: Record<string, u
   let isFirst = true;
   while (nextPageUrl) {
     const r: Response = await fetch(nextPageUrl, {
-      method: 'POST',
+      method: 'POST', // next_page_url pages are POSTs too (a GET there returns 404)
       headers: { Authorization: `Basic ${auth}`, 'Content-Type': 'application/json' },
       body: isFirst ? JSON.stringify({ ...filters, paginate_results: true }) : undefined,
     });
@@ -43,7 +43,7 @@ async function fetchAppFolioReport(reportName: string, filters: Record<string, u
     const j: any = await r.json();
     if (Array.isArray(j.results)) all = all.concat(j.results);
     else if (Array.isArray(j)) all = all.concat(j);
-    nextPageUrl = j.next_page_url || null;
+    nextPageUrl = j.next_page_url ? new URL(j.next_page_url, url).toString() : null; // AppFolio returns it relative
     isFirst = false;
   }
   return all;
