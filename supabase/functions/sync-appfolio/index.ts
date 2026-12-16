@@ -1133,6 +1133,7 @@ async function syncCashFlow(): Promise<SyncResult> {
       return { rowType: 'income', accountType: 'Income', parentAccount: null };
     }
 
+    const fetchedPeriods: string[] = [];
     for (let m = 11; m >= 0; m--) {
       const monthDate = new Date(todayDate);
       monthDate.setMonth(monthDate.getMonth() - m);
@@ -1154,6 +1155,7 @@ async function syncCashFlow(): Promise<SyncResult> {
       }
 
       if (!data || data.length === 0) continue;
+      fetchedPeriods.push(periodStart);
 
       // Track totals per property for computing summary rows
       const incomeTotals = new Map<string, number>();
@@ -1255,6 +1257,34 @@ async function syncCashFlow(): Promise<SyncResult> {
 
     if (allRecords.length === 0) {
       return { report: 'cash_flow', success: true, rowsProcessed: 0 };
+    }
+
+    // AppFolio leaves zero lines out of the report, and we skip zero values
+    // above. So when a line drops to zero (a receipt re-dated into another
+    // month, a fee netted out), nothing new is written for it and the
+    // latest / day-of-month / month-end views keep showing its last
+    // non-zero value. For every period we fetched, write an explicit 0 for
+    // each line the views still show as non-zero but this report no longer
+    // has.
+    const SUMMARY_TYPES = new Set(['total_income', 'total_expense', 'noi', 'net_other', 'cash_flow', 'unpaid_bills']);
+    const keyOf = (r: any) => `${r.property_name}|${r.account_number ?? ''}|${r.account_name}|${r.period_start}`;
+    const present = new Set(allRecords.map(keyOf));
+    const zeroTs = new Date().toISOString();
+    for (const p of fetchedPeriods) {
+      for (let from = 0; ; from += 1000) {
+        const { data: prev, error } = await supabase
+          .from('af_cash_flow_latest')
+          .select('period_start, period_end, account_name, account_path, account_depth, row_type, property_name, amount, account_type, account_number, parent_account')
+          .eq('period_start', p)
+          .neq('amount', 0)
+          .range(from, from + 999);
+        if (error) throw new Error(`zero-fill lookup ${p}: ${error.message}`);
+        for (const r of prev || []) {
+          if (SUMMARY_TYPES.has(r.row_type) || present.has(keyOf(r))) continue;
+          allRecords.push({ ...r, amount: 0, synced_at: zeroTs });
+        }
+        if (!prev || prev.length < 1000) break;
+      }
     }
 
     // Append-only snapshot history — each sync adds a new set of rows keyed
