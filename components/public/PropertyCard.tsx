@@ -63,9 +63,7 @@ export default function PropertyCard({
 
   return (
     <article className="bg-white rounded-2xl overflow-hidden border border-black/5 hover:border-black/10 transition-all hover:shadow-[0_20px_40px_-20px_rgba(10,10,10,0.12)]">
-      {/* Plain <a>: the listings page reads ?property= on load, so it needs a
-          full navigation rather than a client-side route change. */}
-      <a href={propertyHref} className="group block">
+      <Link href={propertyHref} className="group block">
         <div className="relative aspect-[4/3] bg-[#F1F0EC] overflow-hidden">
           {primaryPhoto && (
             <Image
@@ -116,7 +114,7 @@ export default function PropertyCard({
             </p>
           )}
         </div>
-      </a>
+      </Link>
 
       <div>
         {property.units.map(unit => (

@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import Image from 'next/image';
 import dynamic from 'next/dynamic';
 import PublicNav from '../../components/public/PublicNav';
@@ -9,7 +9,6 @@ import PropertyCard from '../../components/public/PropertyCard';
 import PhoneLink from '../../components/public/PhoneLink';
 import {
   groupByProperty,
-  propertySlug,
   TENANT_PORTAL_URL,
   LEASING_PHONE,
   type Listing,
@@ -48,41 +47,9 @@ export default function ListingsClient({ listings, locale }: Props) {
   const [minBeds, setMinBeds] = useState<number | 'any'>('any');
   const [maxRent, setMaxRent] = useState<number | 'any'>('any');
   const [petsOk, setPetsOk] = useState(false);
-  // Shareable per-property link: /listings?property=<slug>. Read after mount
-  // (not useSearchParams) so the ISR page doesn't need a Suspense boundary.
-  const [propertyFilter, setPropertyFilter] = useState<string | null>(null);
-  useEffect(() => {
-    const slug = new URLSearchParams(window.location.search).get('property');
-    if (!slug) return;
-    setPropertyFilter(slug);
-    document.getElementById('grid')?.scrollIntoView();
-  }, []);
-
-  // Every property in the full feed, so the chip can name the filtered one.
-  const allProperties = useMemo(() => groupByProperty(listings), [listings]);
-  const filteredProperty = propertyFilter
-    ? allProperties.find(p => propertySlug(p.name) === propertyFilter)
-    : undefined;
-
-  const clearPropertyFilter = () => {
-    setPropertyFilter(null);
-    const url = new URL(window.location.href);
-    url.searchParams.delete('property');
-    window.history.replaceState(null, '', url.pathname + url.search + url.hash);
-  };
 
   const properties = useMemo(() => {
     let units: Listing[] = [...listings];
-
-    if (propertyFilter) {
-      const keys = new Set(
-        allProperties.filter(p => propertySlug(p.name) === propertyFilter).map(p => p.key),
-      );
-      const inProperty = new Set(
-        allProperties.filter(p => keys.has(p.key)).flatMap(p => p.units.map(u => u.id)),
-      );
-      units = units.filter(l => inProperty.has(l.id));
-    }
 
     if (minBeds !== 'any') units = units.filter(l => l.bedrooms >= minBeds);
     if (maxRent !== 'any') units = units.filter(l => l.rent <= maxRent);
@@ -115,7 +82,7 @@ export default function ListingsClient({ listings, locale }: Props) {
     }
 
     return grouped;
-  }, [listings, sort, minBeds, maxRent, petsOk, propertyFilter, allProperties]);
+  }, [listings, sort, minBeds, maxRent, petsOk]);
 
   return (
     <main className="min-h-screen bg-[#FAFAF7] text-[#0A0A0A]">
@@ -178,21 +145,6 @@ export default function ListingsClient({ listings, locale }: Props) {
         className="sticky top-[var(--public-header-h,64px)] z-40 bg-[#FAFAF7]/95 backdrop-blur-md border-y border-black/5"
       >
         <div className="max-w-[1280px] mx-auto px-6 lg:px-10 py-4 flex flex-wrap items-center gap-3">
-          {propertyFilter && (
-            <span className="inline-flex items-center gap-2 pl-4 pr-1.5 py-1.5 rounded-full bg-[#0A0A0A] text-white text-[13px]">
-              <span>
-                {t.filters.showingProperty}{' '}
-                <span className="font-medium">{filteredProperty?.name ?? propertyFilter}</span>
-              </span>
-              <button
-                type="button"
-                onClick={clearPropertyFilter}
-                className="px-3 py-1 rounded-full bg-white/15 hover:bg-[#06b6d4] transition-colors"
-              >
-                {t.filters.seeAllProperties}
-              </button>
-            </span>
-          )}
           <FilterSelect
             label={t.filters.bedrooms}
             value={String(minBeds)}

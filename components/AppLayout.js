@@ -27,6 +27,7 @@ function LayoutContent({ children }) {
     pathname === '/listings' ||
     pathname?.startsWith('/listings/') ||
     pathname?.startsWith('/t/') ||
+    pathname?.startsWith('/properties/') ||
     pathname === '/es' ||
     pathname?.startsWith('/es/');
 

@@ -295,6 +295,19 @@ export function groupByProperty(listings: Listing[]): Property[] {
 
 // ─── Misc helpers ────────────────────────────────────────────────────
 
+/**
+ * One property (by slug) with every available unit, or null when nothing is
+ * listed there right now. Photos are pooled across units, deduped.
+ */
+export async function fetchPropertyBySlug(slug: string): Promise<Property | null> {
+  const property = groupByProperty(await fetchActiveListings()).find(
+    p => propertySlug(p.name) === slug,
+  );
+  if (!property) return null;
+  const photos = Array.from(new Set(property.units.flatMap(u => u.photos)));
+  return { ...property, photos };
+}
+
 export function getFullAddress(l: Pick<Listing, 'address' | 'city' | 'state' | 'zip'>): string {
   return `${l.address}, ${l.city}, ${l.state} ${l.zip}`;
 }

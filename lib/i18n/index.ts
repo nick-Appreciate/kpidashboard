@@ -33,13 +33,14 @@ export function getListingPath(locale: Locale, id?: string): string {
 }
 
 /**
- * Shareable property page: the listings grid filtered to one property.
- *   ('en', 'hilltop-townhomes') → '/listings?property=hilltop-townhomes'
- *   ('es', 'hilltop-townhomes') → '/es/listings?property=hilltop-townhomes'
+ * Property page: every available unit at one property.
+ *   ('en', 'hilltop-townhomes') → '/properties/hilltop-townhomes'
+ *   ('es', 'hilltop-townhomes') → '/es/properties/hilltop-townhomes'
  * Pass `propertySlug(property.name)` from lib/listings.
  */
 export function getPropertyPath(locale: Locale, slug: string): string {
-  return `${getListingPath(locale)}?property=${encodeURIComponent(slug)}`;
+  const base = locale === DEFAULT_LOCALE ? '/properties' : `/${locale}/properties`;
+  return `${base}/${slug}`;
 }
 
 /**
@@ -67,6 +68,7 @@ export function getAlternatePath(pathname: string, currentLocale: Locale): strin
       const id = pathname.slice('/listings/'.length);
       return `/es/listings/${id}`;
     }
+    if (pathname.startsWith('/properties/')) return `/es${pathname}`;
     return getListingPath(otherLocale);
   }
 
@@ -77,6 +79,7 @@ export function getAlternatePath(pathname: string, currentLocale: Locale): strin
     const id = pathname.slice('/es/listings/'.length);
     return `/listings/${id}`;
   }
+  if (pathname.startsWith('/es/properties/')) return pathname.slice('/es'.length);
   return getListingPath(otherLocale);
 }
 
