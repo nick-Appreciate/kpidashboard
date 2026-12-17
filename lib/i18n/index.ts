@@ -33,6 +33,16 @@ export function getListingPath(locale: Locale, id?: string): string {
 }
 
 /**
+ * Shareable property page: the listings grid filtered to one property.
+ *   ('en', 'hilltop-townhomes') → '/listings?property=hilltop-townhomes'
+ *   ('es', 'hilltop-townhomes') → '/es/listings?property=hilltop-townhomes'
+ * Pass `propertySlug(property.name)` from lib/listings.
+ */
+export function getPropertyPath(locale: Locale, slug: string): string {
+  return `${getListingPath(locale)}?property=${encodeURIComponent(slug)}`;
+}
+
+/**
  * Given the current pathname and locale, return the equivalent path on the
  * OTHER locale. Used by the language switcher in the nav.
  *
