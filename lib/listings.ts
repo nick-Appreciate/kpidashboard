@@ -232,6 +232,20 @@ export async function fetchListingById(id: string): Promise<Listing | null> {
  * building share identical coordinates (AppFolio's public scrape doesn't
  * expose a property_id, so this is the best available proxy).
  */
+/**
+ * URL-safe slug for a property, used in shareable `?property=` links on the
+ * listings page. Property name when known, else the first street address.
+ */
+export function propertySlug(name: string): string {
+  return name
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/&/g, ' and ')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
 export function groupByProperty(listings: Listing[]): Property[] {
   const byKey = new Map<string, Listing[]>();
   for (const l of listings) {
@@ -280,6 +294,19 @@ export function groupByProperty(listings: Listing[]): Property[] {
 }
 
 // ─── Misc helpers ────────────────────────────────────────────────────
+
+/**
+ * One property (by slug) with every available unit, or null when nothing is
+ * listed there right now. Photos are pooled across units, deduped.
+ */
+export async function fetchPropertyBySlug(slug: string): Promise<Property | null> {
+  const property = groupByProperty(await fetchActiveListings()).find(
+    p => propertySlug(p.name) === slug,
+  );
+  if (!property) return null;
+  const photos = Array.from(new Set(property.units.flatMap(u => u.photos)));
+  return { ...property, photos };
+}
 
 export function getFullAddress(l: Pick<Listing, 'address' | 'city' | 'state' | 'zip'>): string {
   return `${l.address}, ${l.city}, ${l.state} ${l.zip}`;

@@ -254,7 +254,7 @@ export default function ListingDetailClient({ listing, siblings, locale }: Props
   );
 }
 
-function PhotoGallery({
+export function PhotoGallery({
   photos,
   address,
   onOpen,

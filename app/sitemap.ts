@@ -1,5 +1,5 @@
 import type { MetadataRoute } from 'next';
-import { fetchActiveListings } from '../lib/listings';
+import { fetchActiveListings, groupByProperty, propertySlug } from '../lib/listings';
 
 // Regenerate hourly so newly-scraped listings show up in the sitemap as
 // soon as they're live. Next.js caches generated sitemaps per the
@@ -84,5 +84,21 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     },
   ]);
 
-  return [...gridPages, ...detailPages] as unknown as MetadataRoute.Sitemap;
+  // Property pages (/properties/<slug>), one per locale.
+  const propertyPages = groupByProperty(listings).flatMap(p => {
+    const slug = propertySlug(p.name);
+    const languages = {
+      en: `${SITE_URL}/properties/${slug}`,
+      es: `${SITE_URL}/es/properties/${slug}`,
+    };
+    return [languages.en, languages.es].map(url => ({
+      url,
+      lastModified: now,
+      changeFrequency: 'daily' as const,
+      priority: 0.9,
+      alternates: { languages },
+    }));
+  });
+
+  return [...gridPages, ...propertyPages, ...detailPages] as unknown as MetadataRoute.Sitemap;
 }

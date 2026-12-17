@@ -81,6 +81,15 @@ interface Dictionary {
     extraCount: (n: number) => string;
     showAllPhotos: (n: number) => string;
   };
+  property: {
+    unitsHeading: string;
+    unitsSummary: (n: number, rent: string) => string;
+    viewUnit: string;
+    noUnitsTitle: string;
+    noUnitsBody: string;
+    seeAllRentals: string;
+    callAbout: string;
+  };
   footer: {
     brand: string;
     tagline: string;
@@ -281,6 +290,15 @@ const en: Dictionary = {
     openPhoto: (n) => `Open photo ${n}`,
     extraCount: (n) => `+${n} more`,
     showAllPhotos: (n) => `Show all ${n} photos`,
+  },
+  property: {
+    unitsHeading: 'Available units',
+    unitsSummary: (n, rent) => `${n} ${n === 1 ? 'unit' : 'units'} available · ${rent}/mo`,
+    viewUnit: 'View unit',
+    noUnitsTitle: 'No units available here right now.',
+    noUnitsBody: 'This property is fully leased at the moment. See our other rentals or call us to get on the list.',
+    seeAllRentals: 'See all rentals',
+    callAbout: 'Call about this property',
   },
   footer: {
     brand: 'Appreciate Property Management',
@@ -483,6 +501,15 @@ const es: Dictionary = {
     openPhoto: (n) => `Abrir foto ${n}`,
     extraCount: (n) => `+${n} más`,
     showAllPhotos: (n) => `Ver las ${n} fotos`,
+  },
+  property: {
+    unitsHeading: 'Unidades disponibles',
+    unitsSummary: (n, rent) => `${n} ${n === 1 ? 'unidad disponible' : 'unidades disponibles'} · ${rent}/mes`,
+    viewUnit: 'Ver unidad',
+    noUnitsTitle: 'No hay unidades disponibles aquí por ahora.',
+    noUnitsBody: 'Esta propiedad está rentada por completo en este momento. Mira nuestras otras rentas o llámanos para estar en la lista.',
+    seeAllRentals: 'Ver todas las rentas',
+    callAbout: 'Llama sobre esta propiedad',
   },
   footer: {
     brand: 'Appreciate Property Management',

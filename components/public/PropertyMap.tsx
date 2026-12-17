@@ -1,8 +1,8 @@
 'use client';
 
 import { useEffect, useRef } from 'react';
-import type { Property } from '../../lib/listings';
-import { getDictionary, getListingPath, type Locale } from '../../lib/i18n';
+import { propertySlug, type Property } from '../../lib/listings';
+import { getDictionary, getPropertyPath, type Locale } from '../../lib/i18n';
 
 /** Great-circle distance in miles between two lat/lng pairs. */
 function haversineMiles(lat1: number, lng1: number, lat2: number, lng2: number): number {
@@ -127,7 +127,7 @@ export default function PropertyMap({ properties, locale, height = '480px' }: Pr
         });
 
         const marker = L.marker([property.latitude, property.longitude], { icon }).addTo(map);
-        const firstUnitId = property.units[0].id;
+        const propertyHref = getPropertyPath(locale, propertySlug(property.name));
         const photoUrl = property.photos[0] || '';
 
         const popupHtml = `
@@ -137,7 +137,7 @@ export default function PropertyMap({ properties, locale, height = '480px' }: Pr
               <p class="apm-popup-addr">${property.address}</p>
               <p class="apm-popup-meta">${property.city}, ${property.state} · ${rentLabel}${t.perMonth}</p>
               <p class="apm-popup-meta-sub">${t.popupUnit(unitCount)}</p>
-              <a href="${getListingPath(locale, firstUnitId)}" class="apm-popup-link">${t.popupViewProperty}</a>
+              <a href="${propertyHref}" class="apm-popup-link">${t.popupViewProperty}</a>
             </div>
           </div>
         `;

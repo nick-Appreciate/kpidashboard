@@ -2,8 +2,8 @@
 
 import Link from 'next/link';
 import Image from 'next/image';
-import { Property, Listing, formatAvailability } from '../../lib/listings';
-import { getDictionary, getListingPath, type Locale } from '../../lib/i18n';
+import { Property, Listing, formatAvailability, propertySlug } from '../../lib/listings';
+import { getDictionary, getListingPath, getPropertyPath, type Locale } from '../../lib/i18n';
 
 function formatRentRange(property: Property): string {
   if (property.minRent === property.maxRent) return '$' + property.minRent.toLocaleString();
@@ -58,12 +58,12 @@ export default function PropertyCard({
   const primaryPhoto = property.photos[0];
   const unitCount = property.units.length;
   const rentLabel = formatRentRange(property);
-  // Photo + header always link to the first (soonest-available) unit.
-  const firstUnitHref = getListingPath(locale, property.units[0].id);
+  // Photo + header open the property page; each unit row opens that unit.
+  const propertyHref = getPropertyPath(locale, propertySlug(property.name));
 
   return (
     <article className="bg-white rounded-2xl overflow-hidden border border-black/5 hover:border-black/10 transition-all hover:shadow-[0_20px_40px_-20px_rgba(10,10,10,0.12)]">
-      <Link href={firstUnitHref} className="group block">
+      <Link href={propertyHref} className="group block">
         <div className="relative aspect-[4/3] bg-[#F1F0EC] overflow-hidden">
           {primaryPhoto && (
             <Image
