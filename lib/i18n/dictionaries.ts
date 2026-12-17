@@ -40,6 +40,8 @@ interface Dictionary {
     sortRentLowHigh: string;
     sortRentHighLow: string;
     sortMostBedrooms: string;
+    showingProperty: string;
+    seeAllProperties: string;
   };
   empty: {
     noneTitle: string;
@@ -241,6 +243,8 @@ const en: Dictionary = {
     sortRentLowHigh: 'Rent: low to high',
     sortRentHighLow: 'Rent: high to low',
     sortMostBedrooms: 'Most bedrooms',
+    showingProperty: 'Showing',
+    seeAllProperties: 'See all rentals',
   },
   empty: {
     noneTitle: 'No rentals available right now.',
@@ -442,6 +446,8 @@ const es: Dictionary = {
     sortRentLowHigh: 'Renta: menor a mayor',
     sortRentHighLow: 'Renta: mayor a menor',
     sortMostBedrooms: 'Más habitaciones',
+    showingProperty: 'Mostrando',
+    seeAllProperties: 'Ver todas las rentas',
   },
   empty: {
     noneTitle: 'No hay propiedades disponibles en este momento.',
